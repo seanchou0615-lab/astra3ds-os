@@ -246,16 +246,20 @@ impl<'dict> SystemShell<'dict> {
     }
 }
 
+pub mod desktop_ui;
+pub mod overlay;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use os_firm::{put_pixel_bgr8, ScreenKind};
+    use os_loader::Handle;
     use os_net::brewtendo_titles;
 
     #[test]
     fn retail_3ds_ds_gba_and_eshop_launch_plans() {
         let shell = SystemShell::new();
 
-        // 1. 實體日版卡帶《魔物獵人 XX》-> 自動跨區、掛載中文鍵盤、連線走 Pretendo (Slot 2)
         let mhxx = TitleEntry {
             title_id: 0x0004_0000_0019_7100,
             product_code: "CTR-P-BXXJ",
@@ -270,7 +274,6 @@ mod tests {
         assert_eq!(plan_mh.active_network, NetworkBackend::Pretendo);
         assert_eq!(plan_mh.isolated_account_slot, AccountSlot::PretendoPnid);
 
-        // 2. 原廠 Nintendo eShop -> 自動走 Brewtendo 復活商城 (Slot 3 + Proxy)
         let eshop = TitleEntry {
             title_id: brewtendo_titles::ESHOP_JPN,
             product_code: "CTR-N-HAAA",
@@ -284,7 +287,6 @@ mod tests {
         assert_eq!(plan_shop.isolated_account_slot, AccountSlot::BrewtendoAxiom);
         assert!(plan_shop.proxy.is_some());
 
-        // 3. 原版 NDS 卡帶 -> 自動切換 TWL_FIRM 硬體相容模式
         let nds_cart = TitleEntry {
             title_id: 0x0004_8000_4952_424A,
             product_code: "TWL-IRBJ-JPN",
@@ -296,5 +298,46 @@ mod tests {
         let plan_nds = shell.prepare_launch(&nds_cart);
         assert_eq!(plan_nds.firm_mode, FirmwareMode::TwlDs);
         assert!(!plan_nds.hook_chinese_swkbd);
+    }
+
+    #[test]
+    fn bmp_screenshot_uprights_rotated_3ds_vram_and_n3ds_overclock_ipc() {
+        // 1. 測試 3DS 旋轉 BGR8 轉正為標準 24-bit .bmp 圖檔
+        const B_LEN: usize = ScreenKind::Bottom.framebuffer_bytes();
+        let mut vram = [0u8; B_LEN];
+        // 在左下角 (x=0, y=239) 畫一個純紅像素 RGB=(255, 0, 0) -> BMP Bottom-Up 的第一個像素 (offset 54) 應為 BGR=(0, 0, 255)
+        put_pixel_bgr8(&mut vram, ScreenKind::Bottom, 0, 239, (255, 0, 0));
+
+        let mut bmp = [0u8; 54 + B_LEN];
+        let written =
+            overlay::encode_rotated_3ds_bgr8_to_bmp(&vram, ScreenKind::Bottom, &mut bmp).unwrap();
+        assert_eq!(written, 54 + B_LEN);
+        assert_eq!(&bmp[0..2], b"BM");
+        assert_eq!(&bmp[54..57], &[0, 0, 255]); // BGR for pure red at bottom-left!
+
+        // 2. 測試 New 3DS 804MHz + L2 Cache 超頻 IPC (PTMSYSM 0x0818 -> mask 0x03)
+        struct MockPtm {
+            cpu_bits: u32,
+        }
+        impl IpcTransport for MockPtm {
+            fn connect_to_port(&mut self, _: &str) -> Result<Handle, ResultCode> {
+                Ok(1)
+            }
+            fn send_sync_request(&mut self, _: Handle, cmd: &mut [u32; 16]) -> ResultCode {
+                if (cmd[0] >> 16) == 0x0818 {
+                    self.cpu_bits = cmd[1];
+                }
+                cmd[1] = 0;
+                cmd[3] = 2;
+                0
+            }
+            fn close_handle(&mut self, _: Handle) -> ResultCode {
+                0
+            }
+        }
+        let mut ptm = MockPtm { cpu_bits: 0 };
+        overlay::apply_new3ds_cpu_clock_ipc(&mut ptm, overlay::New3dsCpuConfig::TURBO_804MHZ_L2)
+            .unwrap();
+        assert_eq!(ptm.cpu_bits, 0b11);
     }
 }
