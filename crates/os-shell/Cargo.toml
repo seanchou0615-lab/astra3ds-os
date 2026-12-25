@@ -1,0 +1,12 @@
+[package]
+name = "os-shell"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+os-firm = { path = "../os-firm" }
+os-ime = { path = "../os-ime" }
+os-loader = { path = "../os-loader" }
+os-nds = { path = "../os-nds" }
+os-net = { path = "../os-net" }
+os-pkg = { path = "../os-pkg" }

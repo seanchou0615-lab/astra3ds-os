@@ -1,0 +1,10 @@
+[package]
+name = "os-ime"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+os-firm = { path = "../os-firm" }

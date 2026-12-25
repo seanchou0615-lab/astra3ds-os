@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/os-firm",
+    "crates/os-ime",
+    "crates/os-loader",
+    "crates/os-nds",
+    "crates/os-net",
+    "crates/os-pkg",
+    "crates/os-shell",
+]
+
+[workspace.package]
+version = "0.3.0"
+edition = "2021"

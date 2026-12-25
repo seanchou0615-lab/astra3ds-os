@@ -1,0 +1,11 @@
+[package]
+name = "os-loader"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+os-ime = { path = "../os-ime" }
+os-net = { path = "../os-net" }
