@@ -131,14 +131,14 @@ pub const STOCK_OFFLINE_CONFIG: EndpointConfig<'static> = EndpointConfig {
     bypass_nintendo_root_ca: false,
 };
 
-/// 系統私服路由管理器
+/// 系統私服路由管理器（緊湊 `u8` 長度欄位，減少常駐 Sysmodule 記憶體對齊浪費）
 pub struct PrivateServerRouter {
     pub policy: RoutingPolicy,
+    custom_host_len: u8,
+    override_count: u8,
     custom_host: [u8; 64],
-    custom_host_len: usize,
     /// 使用者手動指定走 Brewtendo 的額外遊戲 Title ID 名單（例如特定同人私服支援作品）
     brewtendo_overrides: [u64; 16],
-    override_count: usize,
 }
 
 impl Default for PrivateServerRouter {
@@ -152,28 +152,31 @@ impl PrivateServerRouter {
     pub const fn new() -> Self {
         Self {
             policy: RoutingPolicy::SmartDual,
-            custom_host: [0; 64],
             custom_host_len: 0,
-            brewtendo_overrides: [0; 16],
             override_count: 0,
+            custom_host: [0; 64],
+            brewtendo_overrides: [0; 16],
         }
     }
 
     /// 將某款遊戲加入 Brewtendo 優先名單
     pub fn add_brewtendo_title_override(&mut self, title_id: u64) -> bool {
-        if self.override_count >= self.brewtendo_overrides.len() {
+        let count = self.override_count as usize;
+        if count >= self.brewtendo_overrides.len() {
             return false;
         }
         if !self.is_brewtendo_overridden(title_id) {
-            self.brewtendo_overrides[self.override_count] = title_id;
+            self.brewtendo_overrides[count] = title_id;
             self.override_count += 1;
         }
         true
     }
 
+    #[inline]
     pub fn is_brewtendo_overridden(&self, title_id: u64) -> bool {
         let mut i = 0;
-        while i < self.override_count {
+        let count = self.override_count as usize;
+        while i < count {
             if self.brewtendo_overrides[i] == title_id {
                 return true;
             }
@@ -189,15 +192,16 @@ impl PrivateServerRouter {
             return false;
         }
         self.custom_host[..b.len()].copy_from_slice(b);
-        self.custom_host_len = b.len();
+        self.custom_host_len = b.len() as u8;
         true
     }
 
+    #[inline]
     pub fn custom_host(&self) -> Option<&str> {
         if self.custom_host_len == 0 {
             None
         } else {
-            core::str::from_utf8(&self.custom_host[..self.custom_host_len]).ok()
+            core::str::from_utf8(&self.custom_host[..self.custom_host_len as usize]).ok()
         }
     }
 
@@ -236,29 +240,32 @@ impl PrivateServerRouter {
 ///
 /// 規則：`replacement.len()` 必須 `<= original.len()`，多餘空間以 `\0` 填滿，
 /// 確保絕對不會改變 ARM 執行檔後續常數與函式的記憶體位移！
+/// 採用首字元快速跳躍搜尋，避免在數百 KB 的 `.code` 區段逐位元組切片比對。
 pub fn patch_ascii_endpoint_in_place(
     code_buf: &mut [u8],
     original_nul_str: &[u8],
     replacement: &[u8],
 ) -> usize {
-    if original_nul_str.is_empty()
-        || replacement.len() > original_nul_str.len()
-        || code_buf.len() < original_nul_str.len()
-    {
+    let pat_len = original_nul_str.len();
+    if pat_len == 0 || replacement.len() > pat_len || code_buf.len() < pat_len {
         return 0;
     }
 
-    let pat_len = original_nul_str.len();
+    let first_byte = original_nul_str[0];
+    let limit = code_buf.len() - pat_len + 1;
     let mut patched_count = 0;
     let mut i = 0;
 
-    while i + pat_len <= code_buf.len() {
+    while i < limit {
+        let Some(rel) = code_buf[i..limit].iter().position(|&b| b == first_byte) else {
+            break;
+        };
+        i += rel;
         if &code_buf[i..i + pat_len] == original_nul_str {
-            code_buf[i..i + replacement.len()].copy_from_slice(replacement);
+            let rlen = replacement.len();
+            code_buf[i..i + rlen].copy_from_slice(replacement);
             // 剩餘空間補 0，維持 C string 結尾與原始區段長度對齊
-            for b in &mut code_buf[i + replacement.len()..i + pat_len] {
-                *b = 0;
-            }
+            code_buf[i + rlen..i + pat_len].fill(0);
             patched_count += 1;
             i += pat_len;
         } else {
@@ -277,29 +284,30 @@ pub enum LoginError {
     InvalidSlot,
 }
 
-/// 單一私服槽位帳號登入狀態（嚴格隔離 Slot 2 Pretendo 與 Slot 3 Brewtendo）
-#[derive(Clone, Copy, Debug)]
+/// 單一私服槽位帳號登入狀態（嚴格隔離 Slot 2 Pretendo 與 Slot 3 Brewtendo，緊湊記憶體佈局）
+#[derive(Clone, Debug)]
 pub struct PrivateServerAccount {
-    pub slot: AccountSlot,
-    pub account_id: [u8; 32],
-    pub account_id_len: usize,
-    pub logged_in: bool,
     pub token_hash: u64,
+    pub account_id: [u8; 32],
+    pub account_id_len: u8,
+    pub slot: AccountSlot,
+    pub logged_in: bool,
 }
 
 impl PrivateServerAccount {
     pub const fn empty(slot: AccountSlot) -> Self {
         Self {
-            slot,
+            token_hash: 0,
             account_id: [0u8; 32],
             account_id_len: 0,
+            slot,
             logged_in: false,
-            token_hash: 0,
         }
     }
 
+    #[inline]
     pub fn id_str(&self) -> &str {
-        core::str::from_utf8(&self.account_id[..self.account_id_len]).unwrap_or("")
+        core::str::from_utf8(&self.account_id[..self.account_id_len as usize]).unwrap_or("")
     }
 
     pub fn login(&mut self, username: &str, password: &str) -> Result<(), LoginError> {
@@ -313,9 +321,9 @@ impl PrivateServerAccount {
         if u.len() > self.account_id.len() {
             return Err(LoginError::TooLong);
         }
-        self.account_id.fill(0);
         self.account_id[..u.len()].copy_from_slice(u.as_bytes());
-        self.account_id_len = u.len();
+        self.account_id[u.len()..].fill(0);
+        self.account_id_len = u.len() as u8;
         // FNV-1a 64-bit session token digest (不保留明文密碼於常駐記憶體)
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
         for b in u.bytes().chain(password.bytes()) {
@@ -334,12 +342,12 @@ impl PrivateServerAccount {
 }
 
 /// 星雙系統用戶名稱與雙私服登入管理員 (`#![no_std]`)
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct AccountManager {
-    pub display_name: [u8; 48],
-    pub display_name_len: usize,
     pub pretendo_slot2: PrivateServerAccount,
     pub brewtendo_slot3: PrivateServerAccount,
+    pub display_name: [u8; 48],
+    pub display_name_len: u8,
 }
 
 impl Default for AccountManager {
@@ -351,17 +359,18 @@ impl Default for AccountManager {
 impl AccountManager {
     pub fn new(initial_name: &str) -> Self {
         let mut mgr = Self {
-            display_name: [0u8; 48],
-            display_name_len: 0,
             pretendo_slot2: PrivateServerAccount::empty(AccountSlot::PretendoPnid),
             brewtendo_slot3: PrivateServerAccount::empty(AccountSlot::BrewtendoAxiom),
+            display_name: [0u8; 48],
+            display_name_len: 0,
         };
         let _ = mgr.set_display_name(initial_name);
         mgr
     }
 
+    #[inline]
     pub fn display_name_str(&self) -> &str {
-        core::str::from_utf8(&self.display_name[..self.display_name_len]).unwrap_or("玩家")
+        core::str::from_utf8(&self.display_name[..self.display_name_len as usize]).unwrap_or("玩家")
     }
 
     pub fn set_display_name(&mut self, name: &str) -> Result<(), LoginError> {
@@ -372,9 +381,9 @@ impl AccountManager {
         if n.len() > self.display_name.len() {
             return Err(LoginError::TooLong);
         }
-        self.display_name.fill(0);
         self.display_name[..n.len()].copy_from_slice(n.as_bytes());
-        self.display_name_len = n.len();
+        self.display_name[n.len()..].fill(0);
+        self.display_name_len = n.len() as u8;
         Ok(())
     }
 

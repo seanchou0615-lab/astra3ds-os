@@ -71,6 +71,15 @@ pub enum SdError {
 pub trait BlockDevice {
     fn read_sector(&mut self, lba: u32, buf: &mut [u8; 512]) -> Result<(), SdError>;
     fn write_sector(&mut self, lba: u32, buf: &[u8; 512]) -> Result<(), SdError>;
+
+    /// 批次連續讀取多個 512-byte 磁區直接寫入目標緩衝區（實機覆寫為 `CMD18` 多磁區高速傳輸）
+    fn read_sectors(&mut self, start_lba: u32, out_bytes: &mut [u8]) -> Result<(), SdError> {
+        for (idx, chunk) in out_bytes.chunks_exact_mut(512).enumerate() {
+            let sector_buf = unsafe { &mut *(chunk.as_mut_ptr() as *mut [u8; 512]) };
+            self.read_sector(start_lba + idx as u32, sector_buf)?;
+        }
+        Ok(())
+    }
 }
 
 /// 3DS ARM9 實體 SD 卡槽控制器狀態
@@ -273,6 +282,75 @@ impl BlockDevice for Arm9Sdmmc {
             Self::w16(regs::SDSTATUS0, 0);
             Ok(())
         }
+    }
+
+    fn read_sectors(&mut self, start_lba: u32, out_bytes: &mut [u8]) -> Result<(), SdError> {
+        let total_blocks = out_bytes.len() >> 9;
+        if total_blocks == 0 {
+            return Ok(());
+        }
+        if total_blocks == 1 {
+            let single = unsafe { &mut *(out_bytes.as_mut_ptr() as *mut [u8; 512]) };
+            return self.read_sector(start_lba, single);
+        }
+        if !self.initialized {
+            self.init()?;
+        }
+
+        let mut done_blocks = 0usize;
+        while done_blocks < total_blocks {
+            let batch = (total_blocks - done_blocks).min(0xFFFF);
+            let lba = start_lba + done_blocks as u32;
+            let addr = if self.is_sdhc {
+                lba
+            } else {
+                lba.saturating_mul(512)
+            };
+
+            unsafe {
+                // 啟用 TMIO 自動 CMD12 停止計數與 CMD18 多區塊高速連續傳輸
+                Self::w16(regs::SDSTOP, 0x0100);
+                Self::w16(regs::SDBLKCOUNT, batch as u16);
+                Self::w16(regs::SDBLKLEN, 512);
+                Self::w16(regs::SDBLKLEN32, 512);
+                Self::w16(regs::SDBLKCOUNT32, batch as u16);
+                Self::w16(regs::DATACTL32, 0x0002);
+
+                // CMD18: READ_MULTIPLE_BLOCK (0x2000 multi-block | 0x1C00 data read + R1)
+                self.send_cmd(0x3C12, addr)?;
+
+                for blk in 0..batch {
+                    let mut spins = 0u32;
+                    while (Self::r16(regs::DATACTL32) & status::RX_READY32) == 0 {
+                        spins += 1;
+                        if spins > 2_000_000 {
+                            Self::w16(regs::SDSTOP, 0x0001);
+                            return Err(SdError::Timeout);
+                        }
+                        core::hint::spin_loop();
+                    }
+                    let blk_off = (done_blocks + blk) * 512;
+                    let dst_blk = &mut out_bytes[blk_off..blk_off + 512];
+                    for chunk in dst_blk.chunks_exact_mut(4) {
+                        let word = Self::r32(regs::SDFIFO32);
+                        chunk.copy_from_slice(&word.to_le_bytes());
+                    }
+                }
+
+                let mut end_spins = 0u32;
+                while (Self::r16(regs::SDSTATUS0) & status::DATAEND) == 0 {
+                    end_spins += 1;
+                    if end_spins > 2_000_000 {
+                        break;
+                    }
+                    core::hint::spin_loop();
+                }
+                Self::w16(regs::SDSTATUS0, 0);
+                Self::w16(regs::SDSTOP, 0x0000);
+            }
+            done_blocks += batch;
+        }
+        Ok(())
     }
 
     fn write_sector(&mut self, lba: u32, buf: &[u8; 512]) -> Result<(), SdError> {

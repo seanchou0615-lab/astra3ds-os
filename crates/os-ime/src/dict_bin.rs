@@ -25,6 +25,7 @@ pub struct BinaryDict<'a> {
     raw: &'a [u8],
     entry_count: usize,
     pool_offset: usize,
+    zhuyin_sorted: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -36,7 +37,7 @@ pub struct BinDictRecord<'a> {
 }
 
 impl<'a> BinaryDict<'a> {
-    /// 驗證並掛載二進位詞庫（零記憶體配置）
+    /// 驗證並掛載二進位詞庫（零記憶體配置，自動偵測是否已按注音字典序排序以啟用 `O(log N)` 二分搜尋）
     pub fn from_bytes(raw: &'a [u8]) -> Result<Self, &'static str> {
         if raw.len() < DICT_HEADER_SIZE {
             return Err("Dict buffer too small");
@@ -63,19 +64,84 @@ impl<'a> BinaryDict<'a> {
             return Err("Corrupted R3DC index table bounds");
         }
 
-        Ok(Self {
+        let mut dict = Self {
             raw,
             entry_count,
             pool_offset,
-        })
+            zhuyin_sorted: true,
+        };
+
+        // 單次線性檢查索引表是否已依注音 UTF-8 字典序排列（若是則查詢全程走 O(log N) 二分搜尋）
+        if entry_count > 1 {
+            let mut prev = dict.zhuyin_bytes_at(0).unwrap_or(&[]);
+            for i in 1..entry_count {
+                let cur = dict.zhuyin_bytes_at(i).unwrap_or(&[]);
+                if cur < prev {
+                    dict.zhuyin_sorted = false;
+                    break;
+                }
+                prev = cur;
+            }
+        }
+
+        Ok(dict)
     }
 
+    #[inline]
     pub const fn len(&self) -> usize {
         self.entry_count
     }
 
+    #[inline]
     pub const fn is_empty(&self) -> bool {
         self.entry_count == 0
+    }
+
+    #[inline]
+    pub const fn is_zhuyin_sorted(&self) -> bool {
+        self.zhuyin_sorted
+    }
+
+    /// 僅擷取第 `index` 筆詞條的注音原始 UTF-8 bytes（免除解碼其餘 3 個欄位的開銷）
+    #[inline]
+    pub fn zhuyin_bytes_at(&self, index: usize) -> Option<&'a [u8]> {
+        if index >= self.entry_count {
+            return None;
+        }
+        let base = DICT_HEADER_SIZE + index * DICT_RECORD_SIZE;
+        let r = &self.raw[base..base + DICT_RECORD_SIZE];
+        let z_off = u32::from_le_bytes([r[0], r[1], r[2], r[3]]) as usize;
+        let z_len = u16::from_le_bytes([r[16], r[17]]) as usize;
+        slice_bytes(&self.raw[self.pool_offset..], z_off, z_len)
+    }
+
+    /// 僅擷取第 `index` 筆詞條的拼音原始 UTF-8 bytes（快速比對不符即跳過 UTF-8 驗證）
+    #[inline]
+    pub fn pinyin_bytes_at(&self, index: usize) -> Option<&'a [u8]> {
+        if index >= self.entry_count {
+            return None;
+        }
+        let base = DICT_HEADER_SIZE + index * DICT_RECORD_SIZE;
+        let r = &self.raw[base..base + DICT_RECORD_SIZE];
+        let p_off = u32::from_le_bytes([r[4], r[5], r[6], r[7]]) as usize;
+        let p_len = u16::from_le_bytes([r[18], r[19]]) as usize;
+        slice_bytes(&self.raw[self.pool_offset..], p_off, p_len)
+    }
+
+    /// 以 `O(log N)` 二分搜尋找出第一筆 `zhuyin >= key` 的索引位置
+    pub fn lower_bound_zhuyin(&self, key: &[u8]) -> usize {
+        let mut lo = 0usize;
+        let mut hi = self.entry_count;
+        while lo < hi {
+            let mid = lo + ((hi - lo) >> 1);
+            let z = self.zhuyin_bytes_at(mid).unwrap_or(&[]);
+            if z < key {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        lo
     }
 
     pub fn get(&self, index: usize) -> Option<BinDictRecord<'a>> {
@@ -110,10 +176,16 @@ impl<'a> BinaryDict<'a> {
     }
 }
 
-fn slice_utf8(pool: &[u8], off: usize, len: usize) -> Option<&str> {
+#[inline]
+fn slice_bytes(pool: &[u8], off: usize, len: usize) -> Option<&[u8]> {
     let end = off.checked_add(len)?;
     if end > pool.len() {
         return None;
     }
-    core::str::from_utf8(&pool[off..end]).ok()
+    Some(&pool[off..end])
+}
+
+#[inline]
+fn slice_utf8(pool: &[u8], off: usize, len: usize) -> Option<&str> {
+    core::str::from_utf8(slice_bytes(pool, off, len)?).ok()
 }

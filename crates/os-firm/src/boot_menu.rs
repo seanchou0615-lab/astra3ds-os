@@ -217,6 +217,61 @@ impl BareMetalBootMenu {
         );
     }
 
+    /// 單獨繪製下螢幕指定一列選單項目（供局部髒矩形重繪使用，避免整張 320x240 畫面重刷）
+    pub fn render_menu_row(&self, bot_fb: &mut [u8], idx: usize) {
+        if idx >= MENU_ITEMS.len() {
+            return;
+        }
+        let (_, label) = MENU_ITEMS[idx];
+        let row_y = 34 + idx * 25;
+        let selected = idx == self.cursor;
+        if selected {
+            fill_rect_bgr8(
+                bot_fb,
+                ScreenKind::Bottom,
+                10,
+                row_y,
+                300,
+                22,
+                (20, 132, 128),
+            );
+            draw_border_bgr8(
+                bot_fb,
+                ScreenKind::Bottom,
+                10,
+                row_y,
+                300,
+                22,
+                (245, 198, 78),
+            );
+            draw_text_bgr8(bot_fb, ScreenKind::Bottom, 18, row_y + 5, ">", (255, 224, 96));
+        } else {
+            fill_rect_bgr8(
+                bot_fb,
+                ScreenKind::Bottom,
+                10,
+                row_y,
+                300,
+                22,
+                (18, 34, 48),
+            );
+        }
+        let fg = if selected {
+            (255, 255, 255)
+        } else {
+            (168, 198, 206)
+        };
+        draw_text_bgr8(bot_fb, ScreenKind::Bottom, 32, row_y + 5, label, fg);
+    }
+
+    /// 游標上下移動時僅重繪「舊游標列」與「新游標列」，減少 >90% VRAM 寫入流量
+    pub fn render_cursor_delta(&self, bot_fb: &mut [u8], prev_cursor: usize) {
+        if prev_cursor != self.cursor {
+            self.render_menu_row(bot_fb, prev_cursor);
+        }
+        self.render_menu_row(bot_fb, self.cursor);
+    }
+
     /// 繪製下螢幕 (320x240 BGR8)：「星夜青金」互動式開機模式與電源救援選單
     pub fn render_bottom_screen(&self, bot_fb: &mut [u8]) {
         fill_rect_bgr8(bot_fb, ScreenKind::Bottom, 0, 0, 320, 240, (11, 22, 33));
@@ -230,46 +285,8 @@ impl BareMetalBootMenu {
             (255, 232, 168),
         );
 
-        for (idx, (_, label)) in MENU_ITEMS.iter().enumerate() {
-            let row_y = 34 + idx * 25;
-            let selected = idx == self.cursor;
-            if selected {
-                fill_rect_bgr8(
-                    bot_fb,
-                    ScreenKind::Bottom,
-                    10,
-                    row_y,
-                    300,
-                    22,
-                    (20, 132, 128),
-                );
-                draw_border_bgr8(
-                    bot_fb,
-                    ScreenKind::Bottom,
-                    10,
-                    row_y,
-                    300,
-                    22,
-                    (245, 198, 78),
-                );
-                draw_text_bgr8(bot_fb, ScreenKind::Bottom, 18, row_y + 5, ">", (255, 224, 96));
-            } else {
-                fill_rect_bgr8(
-                    bot_fb,
-                    ScreenKind::Bottom,
-                    10,
-                    row_y,
-                    300,
-                    22,
-                    (18, 34, 48),
-                );
-            }
-            let fg = if selected {
-                (255, 255, 255)
-            } else {
-                (168, 198, 206)
-            };
-            draw_text_bgr8(bot_fb, ScreenKind::Bottom, 32, row_y + 5, label, fg);
+        for idx in 0..MENU_ITEMS.len() {
+            self.render_menu_row(bot_fb, idx);
         }
 
         draw_text_bgr8(

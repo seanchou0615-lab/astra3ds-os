@@ -7,11 +7,7 @@ edition.workspace = true
 name = "astra3ds_os"
 path = "src/main.rs"
 
-[dependencies]
+[target.'cfg(target_arch = "arm")'.dependencies]
 os-firm = { path = "../os-firm" }
-os-ime = { path = "../os-ime" }
-os-loader = { path = "../os-loader" }
-os-nds = { path = "../os-nds" }
-os-net = { path = "../os-net" }
-os-pkg = { path = "../os-pkg" }
-os-shell = { path = "../os-shell" }
+
+

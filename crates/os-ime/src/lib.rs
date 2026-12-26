@@ -367,18 +367,25 @@ impl<'dict> ChineseIme<'dict> {
         }
     }
 
-    /// 查詢候選字：優先檢索外部 `R3DC` 萬字詞庫，再補齊內建 ROM 保底詞庫
+    /// 查詢候選字：優先以 `O(log N)` 二分搜尋檢索外部 `R3DC` 萬字詞庫，再補齊內建 ROM 保底詞庫
     pub fn candidates<'a>(&'a self, out: &mut [&'a str; MAX_CANDIDATES]) -> usize
     where
         'dict: 'a,
     {
-        let mut count = 0;
-        let mut push_unique = |word: &'a str| {
-            if !word.is_empty() && count < MAX_CANDIDATES && !out[..count].contains(&word) {
-                out[count] = word;
-                count += 1;
+        #[inline]
+        fn push_unique<'a>(
+            out: &mut [&'a str; MAX_CANDIDATES],
+            count: &mut usize,
+            word: &'a str,
+        ) -> bool {
+            if !word.is_empty() && *count < MAX_CANDIDATES && !out[..*count].contains(&word) {
+                out[*count] = word;
+                *count += 1;
             }
-        };
+            *count >= MAX_CANDIDATES
+        }
+
+        let mut count = 0;
 
         match self.mode {
             InputMode::Zhuyin => {
@@ -390,20 +397,56 @@ impl<'dict> ChineseIme<'dict> {
                 let has_tone = self.zhuyin_buf.tone.is_some();
 
                 if let Some(ext) = &self.external_dict {
-                    for i in 0..ext.len() {
-                        if let Some(rec) = ext.get(i) {
+                    let key_bytes = key.as_bytes();
+                    if ext.is_zhuyin_sorted() {
+                        // O(log N) 二分搜尋定位起始列，僅掃描同前綴之連續區段（通常 <= 5 個聲調）
+                        let mut i = ext.lower_bound_zhuyin(key_bytes);
+                        while i < ext.len() && count < MAX_CANDIDATES {
+                            let Some(zb) = ext.zhuyin_bytes_at(i) else {
+                                break;
+                            };
+                            if !zb.starts_with(key_bytes) {
+                                break;
+                            }
+                            if !has_tone || zb == key_bytes {
+                                if let Some(rec) = ext.get(i) {
+                                    let pipe = match self.charset {
+                                        CharsetPreference::Traditional => rec.trad_pipe_list,
+                                        CharsetPreference::Simplified => rec.simp_pipe_list,
+                                    };
+                                    for w in pipe.split('|') {
+                                        if push_unique(out, &mut count, w) {
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            i += 1;
+                        }
+                    } else {
+                        for i in 0..ext.len() {
+                            if count >= MAX_CANDIDATES {
+                                break;
+                            }
+                            let Some(zb) = ext.zhuyin_bytes_at(i) else {
+                                continue;
+                            };
                             let matched = if has_tone {
-                                rec.zhuyin == key
+                                zb == key_bytes
                             } else {
-                                rec.zhuyin.starts_with(key)
+                                zb.starts_with(key_bytes)
                             };
                             if matched {
-                                let pipe = match self.charset {
-                                    CharsetPreference::Traditional => rec.trad_pipe_list,
-                                    CharsetPreference::Simplified => rec.simp_pipe_list,
-                                };
-                                for w in pipe.split('|') {
-                                    push_unique(w);
+                                if let Some(rec) = ext.get(i) {
+                                    let pipe = match self.charset {
+                                        CharsetPreference::Traditional => rec.trad_pipe_list,
+                                        CharsetPreference::Simplified => rec.simp_pipe_list,
+                                    };
+                                    for w in pipe.split('|') {
+                                        if push_unique(out, &mut count, w) {
+                                            break;
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -411,6 +454,9 @@ impl<'dict> ChineseIme<'dict> {
                 }
 
                 for entry in BUILTIN_DICT {
+                    if count >= MAX_CANDIDATES {
+                        break;
+                    }
                     let matched = if has_tone {
                         entry.zhuyin == key
                     } else {
@@ -422,7 +468,9 @@ impl<'dict> ChineseIme<'dict> {
                             CharsetPreference::Simplified => entry.simp,
                         };
                         for &w in list {
-                            push_unique(w);
+                            if push_unique(out, &mut count, w) {
+                                break;
+                            }
                         }
                     }
                 }
@@ -431,23 +479,101 @@ impl<'dict> ChineseIme<'dict> {
                 if self.pinyin_len == 0 {
                     return 0;
                 }
-                let key = core::str::from_utf8(&self.pinyin_buf[..self.pinyin_len]).unwrap_or("");
+                // 無聲調拼音高頻字優先表（按 ASCII 排序，O(log N) 二分搜尋避免一聲罕用字排在日常第 3/4 聲常用字之前）
+                const COMMON_PINYIN: &[(&str, &str, &str)] = &[
+                    ("bao", "寶|保|飽|堡", "宝|保|饱|堡"),
+                    ("bu", "不|部|步|布", "不|部|步|布"),
+                    ("che", "車", "车"),
+                    ("da", "達|答|打|大", "达|答|打|大"),
+                    ("dai", "帶|代|待|袋", "带|代|待|袋"),
+                    ("de", "的|得|地", "的|得|地"),
+                    ("dian", "店|電|殿|墊|點", "店|电|殿|垫|点"),
+                    ("er", "爾|耳|餌|二", "尔|耳|饵|二"),
+                    ("fu", "服|福|符|浮", "服|福|符|浮"),
+                    ("guan", "關|觀|官|冠", "关|观|官|冠"),
+                    ("hao", "好|號|毫|豪", "好|号|毫|豪"),
+                    ("ji", "機|基|擊|雞", "机|基|击|鸡"),
+                    ("ka", "卡|咔", "卡|咔"),
+                    ("kai", "開", "开"),
+                    ("ke", "可|渴|克|客", "可|渴|克|客"),
+                    ("li", "利|力|歷|立", "利|力|历|立"),
+                    ("lian", "連|聯|憐|蓮", "连|联|怜|莲"),
+                    ("lie", "獵|列|烈|裂", "猎|列|烈|裂"),
+                    ("lu", "路|錄|陸|鹿", "路|录|陆|鹿"),
+                    ("ma", "瑪|馬|碼|嗎", "玛|马|码|吗"),
+                    ("meng", "夢|孟|猛", "梦|孟|猛"),
+                    ("mo", "魔|磨|摩|膜", "魔|磨|摩|膜"),
+                    ("ni", "你|妳|擬|尼", "你|妳|拟|尼"),
+                    ("ou", "歐|鷗|區", "欧|鸥|区"),
+                    ("qi", "器|氣|棄|汽", "器|气|弃|汽"),
+                    ("ren", "任|人|認|仁", "任|人|认|仁"),
+                    ("sa", "薩|颯|卅", "萨|飒|卅"),
+                    ("sai", "賽|塞", "赛|塞"),
+                    ("shang", "商|上|傷", "商|上|伤"),
+                    ("shi", "是|事|市|試|室|世", "是|事|市|试|室|世"),
+                    ("si", "私|司|思|斯", "私|司|思|斯"),
+                    ("tai", "台|臺|抬|太", "台|抬|太"),
+                    ("tang", "堂|糖|唐|塘", "堂|糖|唐|塘"),
+                    ("tian", "天|添|田", "天|添|田"),
+                    ("tong", "統|同|桶|通", "统|同|桶|通"),
+                    ("wan", "玩|灣|完|晚", "玩|湾|完|晚"),
+                    ("wang", "網|往|王|望", "网|往|王|望"),
+                    ("wen", "文|聞|問|紋", "文|闻|问|纹"),
+                    ("wo", "我|握|臥", "我|握|卧"),
+                    ("wu", "物|務|無|五", "物|务|无|五"),
+                    ("xi", "戲|系|細|西", "戏|系|细|西"),
+                    ("xian", "線|現|先|限", "线|现|先|限"),
+                    ("you", "有|遊|由|友", "有|游|由|友"),
+                    ("zai", "在|再|載", "在|再|载"),
+                    ("zhang", "帳|長|張|丈", "帐|长|张|丈"),
+                    ("zhi", "製|制|智|知|之", "制|智|知|之"),
+                    ("zhong", "中|終|鐘|重", "中|终|钟|重"),
+                    ("zi", "自|字|子", "自|字|子"),
+                ];
+
+                let key_bytes = &self.pinyin_buf[..self.pinyin_len];
+                let key = core::str::from_utf8(key_bytes).unwrap_or("");
+                if let Ok(idx) = COMMON_PINYIN.binary_search_by_key(&key, |e| e.0) {
+                    let (_, trad_p, simp_p) = COMMON_PINYIN[idx];
+                    let pipe = match self.charset {
+                        CharsetPreference::Traditional => trad_p,
+                        CharsetPreference::Simplified => simp_p,
+                    };
+                    for w in pipe.split('|') {
+                        if push_unique(out, &mut count, w) {
+                            break;
+                        }
+                    }
+                }
+
                 for exact_pass in [true, false] {
+                    if count >= MAX_CANDIDATES {
+                        break;
+                    }
                     if let Some(ext) = &self.external_dict {
                         for i in 0..ext.len() {
-                            if let Some(rec) = ext.get(i) {
-                                let matched = if exact_pass {
-                                    rec.pinyin == key
-                                } else {
-                                    rec.pinyin.starts_with(key) && rec.pinyin != key
-                                };
-                                if matched {
+                            if count >= MAX_CANDIDATES {
+                                break;
+                            }
+                            // 先比對原始 ASCII bytes，不符即跳過昂貴的 4 欄位 UTF-8 字串驗證
+                            let Some(pb) = ext.pinyin_bytes_at(i) else {
+                                continue;
+                            };
+                            let matched = if exact_pass {
+                                pb == key_bytes
+                            } else {
+                                pb.starts_with(key_bytes) && pb != key_bytes
+                            };
+                            if matched {
+                                if let Some(rec) = ext.get(i) {
                                     let pipe = match self.charset {
                                         CharsetPreference::Traditional => rec.trad_pipe_list,
                                         CharsetPreference::Simplified => rec.simp_pipe_list,
                                     };
                                     for w in pipe.split('|') {
-                                        push_unique(w);
+                                        if push_unique(out, &mut count, w) {
+                                            break;
+                                        }
                                     }
                                 }
                             }
@@ -455,6 +581,9 @@ impl<'dict> ChineseIme<'dict> {
                     }
 
                     for entry in BUILTIN_DICT {
+                        if count >= MAX_CANDIDATES {
+                            break;
+                        }
                         let matched = if exact_pass {
                             entry.pinyin == key
                         } else {
@@ -466,7 +595,9 @@ impl<'dict> ChineseIme<'dict> {
                                 CharsetPreference::Simplified => entry.simp,
                             };
                             for &w in list {
-                                push_unique(w);
+                                if push_unique(out, &mut count, w) {
+                                    break;
+                                }
                             }
                         }
                     }

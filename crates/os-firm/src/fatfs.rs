@@ -33,6 +33,23 @@ pub struct Fat32Volume {
     pub sectors_per_fat: u32,
 }
 
+/// 單磁區 FAT 表快取（避免同一個 FAT 磁區內的 128 個叢集重複讀取 SD 卡）
+struct FatSectorCache {
+    cached_lba: u32,
+    valid: bool,
+    buf: [u8; 512],
+}
+
+impl FatSectorCache {
+    const fn new() -> Self {
+        Self {
+            cached_lba: 0,
+            valid: false,
+            buf: [0u8; 512],
+        }
+    }
+}
+
 impl Fat32Volume {
     /// 從 MBR (LBA 0) 或 Superfloppy VBR 掛載 FAT32 分區
     pub fn mount<D: BlockDevice>(dev: &mut D) -> Result<Self, FsError> {
@@ -90,17 +107,25 @@ impl Fat32Volume {
         self.data_start_lba + (cluster - 2) * self.sectors_per_cluster
     }
 
-    fn next_cluster<D: BlockDevice>(&self, dev: &mut D, cluster: u32) -> Result<Option<u32>, FsError> {
+    fn next_cluster_cached<D: BlockDevice>(
+        &self,
+        dev: &mut D,
+        cache: &mut FatSectorCache,
+        cluster: u32,
+    ) -> Result<Option<u32>, FsError> {
         let fat_offset = cluster * 4;
-        let fat_sector = self.fat_start_lba + (fat_offset / 512);
-        let entry_offset = (fat_offset % 512) as usize;
-        let mut sec = [0u8; 512];
-        dev.read_sector(fat_sector, &mut sec)?;
+        let fat_sector = self.fat_start_lba + (fat_offset >> 9);
+        let entry_offset = (fat_offset & 511) as usize;
+        if !cache.valid || cache.cached_lba != fat_sector {
+            dev.read_sector(fat_sector, &mut cache.buf)?;
+            cache.cached_lba = fat_sector;
+            cache.valid = true;
+        }
         let val = u32::from_le_bytes([
-            sec[entry_offset],
-            sec[entry_offset + 1],
-            sec[entry_offset + 2],
-            sec[entry_offset + 3],
+            cache.buf[entry_offset],
+            cache.buf[entry_offset + 1],
+            cache.buf[entry_offset + 2],
+            cache.buf[entry_offset + 3],
         ]) & 0x0FFF_FFFF;
         if val >= 0x0FFF_FFF8 || val < 2 {
             Ok(None)
@@ -113,6 +138,7 @@ impl Fat32Volume {
     fn find_entry_in_dir<D: BlockDevice>(
         &self,
         dev: &mut D,
+        cache: &mut FatSectorCache,
         dir_cluster: u32,
         target: &str,
     ) -> Result<(u32, u32, bool), FsError> {
@@ -138,25 +164,19 @@ impl Fat32Volume {
                     if attr == 0x0F {
                         // VFAT Long File Name entry (取 ASCII 低位元組進行比對)
                         let seq = (ent[0] & 0x1F) as usize;
-                        if seq >= 1 && seq <= 9 {
+                        if (1..=9).contains(&seq) {
                             let base_idx = (seq - 1) * 13;
-                            let mut chars = [0u8; 13];
                             let offsets = [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30];
                             for (ci, &off) in offsets.iter().enumerate() {
-                                let lo = ent[off];
-                                let hi = ent[off + 1];
-                                chars[ci] = if lo == 0xFF && hi == 0xFF { 0 } else { lo };
-                            }
-                            for (ci, &ch) in chars.iter().enumerate() {
                                 if base_idx + ci < lfn_buf.len() {
-                                    lfn_buf[base_idx + ci] = ch;
+                                    let lo = ent[off];
+                                    let hi = ent[off + 1];
+                                    lfn_buf[base_idx + ci] =
+                                        if lo == 0xFF && hi == 0xFF { 0 } else { lo };
                                 }
                             }
                             if (ent[0] & 0x40) != 0 {
-                                let mut end = base_idx + 13;
-                                if end > lfn_buf.len() {
-                                    end = lfn_buf.len();
-                                }
+                                let mut end = (base_idx + 13).min(lfn_buf.len());
                                 while end > base_idx && lfn_buf[end - 1] == 0 {
                                     end -= 1;
                                 }
@@ -193,25 +213,31 @@ impl Fat32Volume {
                     }
                 }
             }
-            cur = self.next_cluster(dev, cluster)?;
+            cur = self.next_cluster_cached(dev, cache, cluster)?;
         }
         Err(FsError::NotFound)
     }
 
-    /// 依路徑尋找檔案並讀取至 `out_buf`，成功回傳實際讀取的 byte 數
+    /// 依路徑尋找檔案並讀取至 `out_buf`（支援 FAT 磁區快取、連續叢集合併與零拷貝直讀），成功回傳實際讀取的 byte 數
     pub fn read_file<D: BlockDevice>(
         &self,
         dev: &mut D,
         path: &str,
         out_buf: &mut [u8],
     ) -> Result<usize, FsError> {
+        let mut cache = FatSectorCache::new();
         let mut dir_cluster = self.root_cluster;
         let mut file_info: Option<(u32, u32)> = None;
 
         for part in path.split('/').filter(|p| !p.is_empty()) {
-            let (cluster, size, is_dir) = self.find_entry_in_dir(dev, dir_cluster, part)?;
+            let (cluster, size, is_dir) =
+                self.find_entry_in_dir(dev, &mut cache, dir_cluster, part)?;
             if is_dir {
-                dir_cluster = if cluster == 0 { self.root_cluster } else { cluster };
+                dir_cluster = if cluster == 0 {
+                    self.root_cluster
+                } else {
+                    cluster
+                };
                 file_info = None;
             } else {
                 file_info = Some((cluster, size));
@@ -227,27 +253,53 @@ impl Fat32Volume {
             return Ok(0);
         }
 
+        let spc = self.sectors_per_cluster as usize;
         let mut remaining = size_usize;
         let mut offset = 0usize;
         let mut cur = Some(start_cluster);
-        let mut sec = [0u8; 512];
 
-        while let Some(cluster) = cur {
+        while let Some(run_start) = cur {
             if remaining == 0 {
                 break;
             }
-            let base_lba = self.cluster_to_lba(cluster);
-            for s in 0..self.sectors_per_cluster {
-                if remaining == 0 {
-                    break;
+            // 合併連續的 FAT32 叢集區間 (Contiguous Cluster Run)，單次發起多磁區批次直讀
+            let mut run_clusters = 1usize;
+            let max_needed_clusters = (remaining + (spc * 512) - 1) / (spc * 512);
+            let mut next_opt = self.next_cluster_cached(dev, &mut cache, run_start)?;
+            let mut prev = run_start;
+            while run_clusters < max_needed_clusters {
+                if let Some(nc) = next_opt {
+                    if nc == prev + 1 {
+                        run_clusters += 1;
+                        prev = nc;
+                        next_opt = self.next_cluster_cached(dev, &mut cache, nc)?;
+                        continue;
+                    }
                 }
-                dev.read_sector(base_lba + s, &mut sec)?;
-                let copy_len = remaining.min(512);
-                out_buf[offset..offset + copy_len].copy_from_slice(&sec[..copy_len]);
-                offset += copy_len;
-                remaining -= copy_len;
+                break;
             }
-            cur = self.next_cluster(dev, cluster)?;
+
+            let base_lba = self.cluster_to_lba(run_start);
+            let avail_sectors = run_clusters * spc;
+            let full_sectors = (remaining >> 9).min(avail_sectors);
+
+            if full_sectors > 0 {
+                let byte_count = full_sectors * 512;
+                // 零中繼拷貝：直接將 SD 磁區資料讀入呼叫端的 out_buf
+                dev.read_sectors(base_lba, &mut out_buf[offset..offset + byte_count])?;
+                offset += byte_count;
+                remaining -= byte_count;
+            }
+
+            // 檔案尾端不足 512 bytes 的最後半個磁區：複用 cache.buf 省下 512 bytes ARM9 堆疊空間
+            if remaining > 0 && full_sectors < avail_sectors {
+                cache.valid = false;
+                dev.read_sector(base_lba + full_sectors as u32, &mut cache.buf)?;
+                out_buf[offset..offset + remaining].copy_from_slice(&cache.buf[..remaining]);
+                break;
+            }
+
+            cur = next_opt;
         }
 
         Ok(size_usize)
@@ -277,10 +329,15 @@ mod tests {
 
     struct MemDisk {
         sectors: [[u8; 512]; 64],
+        fat_reads: usize,
+        batch_calls: usize,
     }
 
     impl BlockDevice for MemDisk {
         fn read_sector(&mut self, lba: u32, buf: &mut [u8; 512]) -> Result<(), SdError> {
+            if lba == 3 {
+                self.fat_reads += 1;
+            }
             *buf = self.sectors[lba as usize];
             Ok(())
         }
@@ -288,12 +345,21 @@ mod tests {
             self.sectors[lba as usize] = *buf;
             Ok(())
         }
+        fn read_sectors(&mut self, start_lba: u32, out_bytes: &mut [u8]) -> Result<(), SdError> {
+            self.batch_calls += 1;
+            for (idx, chunk) in out_bytes.chunks_exact_mut(512).enumerate() {
+                chunk.copy_from_slice(&self.sectors[start_lba as usize + idx]);
+            }
+            Ok(())
+        }
     }
 
     #[test]
-    fn fat32_mount_and_read_file() {
+    fn fat32_mount_and_cached_batch_read_file() {
         let mut disk = MemDisk {
             sectors: [[0u8; 512]; 64],
+            fat_reads: 0,
+            batch_calls: 0,
         };
         // MBR at LBA 0 pointing partition 1 to LBA 1
         disk.sectors[0][454..458].copy_from_slice(&1u32.to_le_bytes());
@@ -312,24 +378,36 @@ mod tests {
         vbr[510] = 0x55;
         vbr[511] = 0xAA;
 
-        // FAT at LBA 3: cluster 2 = EOC, cluster 3 = EOC
+        // FAT at LBA 3: cluster 2 = EOC, cluster 3 -> 4 -> 5 -> 6(EOC)
         disk.sectors[3][8..12].copy_from_slice(&0x0FFF_FFFFu32.to_le_bytes());
-        disk.sectors[3][12..16].copy_from_slice(&0x0FFF_FFFFu32.to_le_bytes());
+        disk.sectors[3][12..16].copy_from_slice(&4u32.to_le_bytes());
+        disk.sectors[3][16..20].copy_from_slice(&5u32.to_le_bytes());
+        disk.sectors[3][20..24].copy_from_slice(&6u32.to_le_bytes());
+        disk.sectors[3][24..28].copy_from_slice(&0x0FFF_FFFFu32.to_le_bytes());
 
-        // Root dir at LBA 4 (cluster 2): entry "NATIVE  BIN" at cluster 3, size 11
+        // Root dir at LBA 4 (cluster 2): entry "NATIVE  BIN" at cluster 3, size 1547 (3 full sectors + 11 tail bytes)
         let dir = &mut disk.sectors[4];
         dir[0..11].copy_from_slice(b"NATIVE  BIN");
         dir[11] = 0x20;
         dir[26..28].copy_from_slice(&3u16.to_le_bytes());
-        dir[28..32].copy_from_slice(&11u32.to_le_bytes());
+        dir[28..32].copy_from_slice(&1547u32.to_le_bytes());
 
-        // File content at LBA 5 (cluster 3)
-        disk.sectors[5][0..11].copy_from_slice(b"FIRM_ASTRA!");
+        // File content across contiguous clusters 3..=6 (LBA 5..=8)
+        disk.sectors[5].fill(b'A');
+        disk.sectors[6].fill(b'B');
+        disk.sectors[7].fill(b'C');
+        disk.sectors[8][0..11].copy_from_slice(b"FIRM_ASTRA!");
 
         let vol = Fat32Volume::mount(&mut disk).unwrap();
-        let mut buf = [0u8; 32];
+        let mut buf = [0u8; 2048];
         let n = vol.read_file(&mut disk, "/native.bin", &mut buf).unwrap();
-        assert_eq!(n, 11);
-        assert_eq!(&buf[..n], b"FIRM_ASTRA!");
+        assert_eq!(n, 1547);
+        assert!(buf[0..512].iter().all(|&b| b == b'A'));
+        assert!(buf[512..1024].iter().all(|&b| b == b'B'));
+        assert!(buf[1024..1536].iter().all(|&b| b == b'C'));
+        assert_eq!(&buf[1536..1547], b"FIRM_ASTRA!");
+        // 4 個叢集皆位於同一個 FAT 磁區 (LBA 3)，快取生效後僅讀取 1 次 FAT 磁區且單次批次讀取前 3 磁區
+        assert_eq!(disk.fat_reads, 1);
+        assert_eq!(disk.batch_calls, 1);
     }
 }

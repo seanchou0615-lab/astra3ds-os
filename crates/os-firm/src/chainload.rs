@@ -60,13 +60,13 @@ impl From<FsError> for ChainloadError {
     }
 }
 
-/// 解析並驗證 `.firm` 映像資訊，回傳 `(arm9_entry, arm11_entry, active_sections)`
-pub fn load_firm_from_sd<D: BlockDevice>(
+/// 從已掛載的 [`Fat32Volume`] 解析並驗證 `.firm` 映像（免除重複掛載 MBR/VBR 的磁區讀取）
+pub fn load_firm_from_volume<D: BlockDevice>(
+    vol: &Fat32Volume,
     dev: &mut D,
     candidate_paths: &[&str],
     firm_buf: &mut [u8],
 ) -> Result<(usize, u32, u32, usize), ChainloadError> {
-    let vol = Fat32Volume::mount(dev)?;
     let mut loaded_len = 0usize;
     let mut last_err = FsError::NotFound;
 
@@ -86,6 +86,16 @@ pub fn load_firm_from_sd<D: BlockDevice>(
     let (arm9_entry, arm11_entry, sections) =
         validate_chainload_firm(&firm_buf[..loaded_len]).map_err(ChainloadError::InvalidFirm)?;
     Ok((loaded_len, arm9_entry, arm11_entry, sections))
+}
+
+/// 解析並驗證 `.firm` 映像資訊，回傳 `(loaded_len, arm9_entry, arm11_entry, active_sections)`
+pub fn load_firm_from_sd<D: BlockDevice>(
+    dev: &mut D,
+    candidate_paths: &[&str],
+    firm_buf: &mut [u8],
+) -> Result<(usize, u32, u32, usize), ChainloadError> {
+    let vol = Fat32Volume::mount(dev)?;
+    load_firm_from_volume(&vol, dev, candidate_paths, firm_buf)
 }
 
 /// 將已驗證的 `.firm` 區段寫入目標實體記憶體並跳轉進入原廠 Horizon / Luma 核心

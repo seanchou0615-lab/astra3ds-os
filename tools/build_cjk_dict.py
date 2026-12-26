@@ -85,17 +85,56 @@ def load_tsv(path: Path) -> list[tuple[str, str, str, str]]:
     return rows
 
 
+def merge_and_sort_entries(
+    entries: list[tuple[str, str, str, str]],
+) -> list[tuple[str, str, str, str]]:
+    """合併相同 (注音, 拼音) 詞條（保留高頻詞優先順序並去重候選字），最後依注音 UTF-8 字典序排序以支援 O(log N) 二分搜尋。"""
+    merged: dict[tuple[str, str], tuple[list[str], list[str]]] = {}
+    for zhuyin, pinyin, trad, simp in entries:
+        key = (zhuyin, pinyin)
+        t_words = [w for w in trad.split("|") if w]
+        s_words = [w for w in simp.split("|") if w]
+        if key not in merged:
+            # 去除同一詞條內重複字並維持順序
+            merged[key] = (list(dict.fromkeys(t_words)), list(dict.fromkeys(s_words)))
+        else:
+            cur_t, cur_s = merged[key]
+            seen_t = set(cur_t)
+            for w in t_words:
+                if w not in seen_t:
+                    cur_t.append(w)
+                    seen_t.add(w)
+            seen_s = set(cur_s)
+            for w in s_words:
+                if w not in seen_s:
+                    cur_s.append(w)
+                    seen_s.add(w)
+
+    out = [
+        (z, p, "|".join(t_list), "|".join(s_list))
+        for (z, p), (t_list, s_list) in merged.items()
+    ]
+    out.sort(key=lambda item: (item[0].encode("utf-8"), item[1].encode("utf-8")))
+    return out
+
+
 def compile_r3dc(entries: list[tuple[str, str, str, str]]) -> bytes:
     pool = bytearray()
     records = bytearray()
+    intern_cache: dict[bytes, tuple[int, int]] = {}
 
     def intern(s: str) -> tuple[int, int]:
         b = s.encode("utf-8")
         if len(b) > 65535:
             b = b[:65535]
+        cached = intern_cache.get(b)
+        if cached is not None:
+            return cached
         off = len(pool)
         pool.extend(b)
-        return off, len(b)
+        res = (off, len(b))
+        intern_cache[b] = res
+        return res
 
     for zhuyin, pinyin, trad, simp in entries:
         z_off, z_len = intern(zhuyin)
@@ -118,14 +157,17 @@ def main() -> None:
     ap.add_argument("-o", "--output", type=Path, required=True, help="Output .bin dictionary path")
     args = ap.parse_args()
 
-    entries = list(STARTER_ENTRIES)
+    raw_entries = list(STARTER_ENTRIES)
     if args.tsv:
-        entries.extend(load_tsv(args.tsv))
+        raw_entries.extend(load_tsv(args.tsv))
 
+    entries = merge_and_sort_entries(raw_entries)
     blob = compile_r3dc(entries)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_bytes(blob)
-    print(f"[build_cjk_dict] Compiled {len(entries)} entries ({len(blob)} bytes) -> {args.output}")
+    print(
+        f"[build_cjk_dict] Compiled {len(entries)} sorted/deduped entries ({len(blob)} bytes) -> {args.output}"
+    )
 
 
 if __name__ == "__main__":

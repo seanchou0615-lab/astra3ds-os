@@ -3,7 +3,7 @@
 
 use crate::{put_pixel_bgr8, ScreenKind};
 
-/// 填滿矩形區塊 (`BGR8`)
+/// 填滿矩形區塊 (`BGR8`) — 針對 3DS 逆時針旋轉 90 度直行優先 (Column-Major) VRAM 連續寫入最佳化
 pub fn fill_rect_bgr8(
     fb: &mut [u8],
     screen: ScreenKind,
@@ -13,11 +13,57 @@ pub fn fill_rect_bgr8(
     h: usize,
     rgb: (u8, u8, u8),
 ) {
-    let max_x = (x + w).min(screen.width());
-    let max_y = (y + h).min(screen.height());
-    for py in y..max_y {
-        for px in x..max_x {
-            put_pixel_bgr8(fb, screen, px, py, rgb);
+    let sw = screen.width();
+    let sh = screen.height();
+    let max_x = x.saturating_add(w).min(sw);
+    let max_y = y.saturating_add(h).min(sh);
+    if x >= max_x || y >= max_y {
+        return;
+    }
+
+    let b = rgb.2;
+    let g = rgb.1;
+    let r = rgb.0;
+
+    // 全高填色快速路徑：所有直行在記憶體中完全連續
+    if y == 0 && max_y == sh {
+        let start = x * sh * 3;
+        let end = (max_x * sh * 3).min(fb.len());
+        if start >= end {
+            return;
+        }
+        let slice = &mut fb[start..end];
+        if b == g && g == r {
+            slice.fill(b);
+        } else {
+            for px in slice.chunks_exact_mut(3) {
+                px[0] = b;
+                px[1] = g;
+                px[2] = r;
+            }
+        }
+        return;
+    }
+
+    // 一般矩形：沿每個直行 px 的連續區間 [(sh - max_y)..(sh - y)] 順序寫入，零逐點邊界檢查
+    let rot_start = sh - max_y;
+    let rot_end = sh - y;
+    for px in x..max_x {
+        let col_base = px * sh;
+        let start = (col_base + rot_start) * 3;
+        let end = ((col_base + rot_end) * 3).min(fb.len());
+        if start >= end {
+            break;
+        }
+        let col_slice = &mut fb[start..end];
+        if b == g && g == r {
+            col_slice.fill(b);
+        } else {
+            for cell in col_slice.chunks_exact_mut(3) {
+                cell[0] = b;
+                cell[1] = g;
+                cell[2] = r;
+            }
         }
     }
 }
@@ -200,5 +246,40 @@ pub fn draw_text_bgr8(
             draw_border_bgr8(fb, screen, x + 1, y + 1, 10, 10, rgb);
             x += 12;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn column_major_fill_rect_matches_put_pixel() {
+        let mut fast = [0u8; ScreenKind::Bottom.framebuffer_bytes()];
+        let mut slow = [0u8; ScreenKind::Bottom.framebuffer_bytes()];
+
+        // 1. 全高填色
+        fill_rect_bgr8(&mut fast, ScreenKind::Bottom, 0, 0, 320, 240, (12, 34, 56));
+        for py in 0..240 {
+            for px in 0..320 {
+                put_pixel_bgr8(&mut slow, ScreenKind::Bottom, px, py, (12, 34, 56));
+            }
+        }
+        assert_eq!(fast.as_slice(), slow.as_slice());
+
+        // 2. 任意局部子矩形 + 同色灰階快速路徑
+        fill_rect_bgr8(&mut fast, ScreenKind::Bottom, 17, 43, 91, 57, (200, 120, 45));
+        for py in 43..(43 + 57) {
+            for px in 17..(17 + 91) {
+                put_pixel_bgr8(&mut slow, ScreenKind::Bottom, px, py, (200, 120, 45));
+            }
+        }
+        fill_rect_bgr8(&mut fast, ScreenKind::Bottom, 60, 80, 40, 25, (77, 77, 77));
+        for py in 80..(80 + 25) {
+            for px in 60..(60 + 40) {
+                put_pixel_bgr8(&mut slow, ScreenKind::Bottom, px, py, (77, 77, 77));
+            }
+        }
+        assert_eq!(fast.as_slice(), slow.as_slice());
     }
 }

@@ -64,6 +64,8 @@ pub const TILES: [(&str, &str); 6] = [
 pub enum DesktopAction {
     None,
     Redraw,
+    /// 僅重繪下螢幕覆蓋選單面板（游標移動時免重刷上螢幕雙眼 576KB 與下螢幕背景）
+    RedrawOverlay,
     Chainload(BootSelection),
     BackToBootMenu,
 }
@@ -180,7 +182,7 @@ impl BareMetalDesktop {
             }
             if newly.is_pressed(PadKeys::DPAD_DOWN) {
                 self.overlay_cursor = (self.overlay_cursor + 1) % 6;
-                return DesktopAction::Redraw;
+                return DesktopAction::RedrawOverlay;
             }
             if newly.is_pressed(PadKeys::DPAD_UP) {
                 self.overlay_cursor = if self.overlay_cursor == 0 {
@@ -188,7 +190,7 @@ impl BareMetalDesktop {
                 } else {
                     self.overlay_cursor - 1
                 };
-                return DesktopAction::Redraw;
+                return DesktopAction::RedrawOverlay;
             }
             if newly.is_pressed(PadKeys::A) {
                 return self.activate_overlay_item();
@@ -277,12 +279,13 @@ impl BareMetalDesktop {
         DesktopAction::None
     }
 
-    /// 渲染上螢幕裸眼立體 3D 雙緩衝區
+    /// 渲染上螢幕裸眼立體 3D 雙緩衝區（無除法移位視差計算，2D 模式免重複渲染右眼）
     pub fn render_top_stereo(&self, left_fb: &mut [u8], right_fb: Option<&mut [u8]>) {
-        let shift = ((self.slider_3d as isize) * 2) / 86;
+        // slider_3d (0..=255) -> 視差位移 0..=4 px，以移位取代 ARM9 軟體除法
+        let shift = ((self.slider_3d as isize) * 3) >> 7;
         self.render_top_eye(left_fb, -shift);
         if let Some(rfb) = right_fb {
-            if self.slider_3d > 0 {
+            if shift > 0 {
                 self.render_top_eye(rfb, shift);
             } else {
                 let n = left_fb.len().min(rfb.len());
@@ -291,9 +294,15 @@ impl BareMetalDesktop {
         }
     }
 
+    #[inline]
     fn tint(&self, c: (u8, u8, u8)) -> (u8, u8, u8) {
         if self.night_filter {
-            (c.0, (c.1 as u16 * 88 / 100) as u8, (c.2 as u16 * 62 / 100) as u8)
+            // 定點數移位近似 0.88 (~225/256) 與 0.62 (~159/256)，免除 ARM9 軟體除法
+            (
+                c.0,
+                ((c.1 as u16 * 225) >> 8) as u8,
+                ((c.2 as u16 * 159) >> 8) as u8,
+            )
         } else {
             c
         }
@@ -466,67 +475,76 @@ impl BareMetalDesktop {
         );
 
         if self.overlay_open {
-            fill_rect_bgr8(bot_fb, ScreenKind::Bottom, 20, 22, 280, 196, (10, 18, 28));
-            draw_border_bgr8(bot_fb, ScreenKind::Bottom, 20, 22, 280, 196, (245, 194, 66));
+            self.render_overlay_panel(bot_fb);
+        }
+    }
+
+    /// 單獨重繪下螢幕 `L + ↓ + Select` 系統覆蓋選單面板（游標移動時僅更新 280x196 區域）
+    pub fn render_overlay_panel(&self, bot_fb: &mut [u8]) {
+        if !self.overlay_open {
+            return;
+        }
+        let t = self.theme();
+        fill_rect_bgr8(bot_fb, ScreenKind::Bottom, 20, 22, 280, 196, (10, 18, 28));
+        draw_border_bgr8(bot_fb, ScreenKind::Bottom, 20, 22, 280, 196, (245, 194, 66));
+        draw_text_bgr8(
+            bot_fb,
+            ScreenKind::Bottom,
+            32,
+            30,
+            "ASTRA OVERLAY [L+DN+SEL]",
+            (245, 194, 66),
+        );
+        let items = [
+            if self.is_new3ds {
+                if self.n3ds_overclock {
+                    "N3DS CPU: 804MHZ+L2 [ON]"
+                } else {
+                    "N3DS CPU: 268MHZ [OFF]"
+                }
+            } else if self.o3ds_ram_boost {
+                "O3DS RAM: MODE3 96MB [ON]"
+            } else {
+                "O3DS RAM: STOCK 64MB [OFF]"
+            },
+            if self.night_filter {
+                "NIGHT FILTER: ON"
+            } else {
+                "NIGHT FILTER: OFF"
+            },
+            t.name,
+            if self.slider_3d > 0 {
+                "3D PARALLAX: ON"
+            } else {
+                "3D PARALLAX: OFF"
+            },
+            "BOOT HORIZON NOW",
+            "BACK TO BOOT MENU",
+        ];
+        for (idx, lbl) in items.iter().enumerate() {
+            let ry = 50 + idx * 24;
+            let active = idx == self.overlay_cursor;
+            fill_rect_bgr8(
+                bot_fb,
+                ScreenKind::Bottom,
+                26,
+                ry,
+                268,
+                20,
+                if active { (20, 132, 128) } else { (18, 32, 46) },
+            );
             draw_text_bgr8(
                 bot_fb,
                 ScreenKind::Bottom,
-                32,
-                30,
-                "ASTRA OVERLAY [L+DN+SEL]",
-                (245, 194, 66),
+                34,
+                ry + 6,
+                lbl,
+                if active {
+                    (255, 255, 255)
+                } else {
+                    (180, 210, 220)
+                },
             );
-            let items = [
-                if self.is_new3ds {
-                    if self.n3ds_overclock {
-                        "N3DS CPU: 804MHZ+L2 [ON]"
-                    } else {
-                        "N3DS CPU: 268MHZ [OFF]"
-                    }
-                } else if self.o3ds_ram_boost {
-                    "O3DS RAM: MODE3 96MB [ON]"
-                } else {
-                    "O3DS RAM: STOCK 64MB [OFF]"
-                },
-                if self.night_filter {
-                    "NIGHT FILTER: ON"
-                } else {
-                    "NIGHT FILTER: OFF"
-                },
-                t.name,
-                if self.slider_3d > 0 {
-                    "3D PARALLAX: ON"
-                } else {
-                    "3D PARALLAX: OFF"
-                },
-                "BOOT HORIZON NOW",
-                "BACK TO BOOT MENU",
-            ];
-            for (idx, lbl) in items.iter().enumerate() {
-                let ry = 50 + idx * 24;
-                let active = idx == self.overlay_cursor;
-                fill_rect_bgr8(
-                    bot_fb,
-                    ScreenKind::Bottom,
-                    26,
-                    ry,
-                    268,
-                    20,
-                    if active { (20, 132, 128) } else { (18, 32, 46) },
-                );
-                draw_text_bgr8(
-                    bot_fb,
-                    ScreenKind::Bottom,
-                    34,
-                    ry + 6,
-                    lbl,
-                    if active {
-                        (255, 255, 255)
-                    } else {
-                        (180, 210, 220)
-                    },
-                );
-            }
         }
     }
 }

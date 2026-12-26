@@ -228,10 +228,21 @@ pub unsafe fn run_arm9_boot_menu_loop(
         menu.render_bottom_screen(bot_fb);
     }
 
+    let mut idle_tick: u8 = 0;
+
     loop {
         let raw_pad = core::ptr::read_volatile(mmio::HID_PAD_REG as *const u16);
         let keys = PadKeys::from_raw_reg(raw_pad);
-        let touch_ev = touch_tracker.update(touch::TouchSource::sample(&mut touch_hw));
+
+        // 觸控筆未按下時每 4 個週期才輪詢一次 SPI3 CODEC（按下期間每週期即時取樣），降低 75% SPI 待機耗電
+        let touch_ev = if touch_tracker.is_pen_down() || (idle_tick & 3) == 0 {
+            touch_tracker.update(touch::TouchSource::sample(&mut touch_hw))
+        } else {
+            touch::TouchEvent::None
+        };
+        idle_tick = idle_tick.wrapping_add(1);
+
+        let mut did_work = false;
 
         if in_oobe {
             let mut oev = wiz.handle_keys(keys);
@@ -243,10 +254,12 @@ pub unsafe fn run_arm9_boot_menu_loop(
             match oev {
                 oobe::OobeEvent::None => {}
                 oobe::OobeEvent::Redraw => {
+                    did_work = true;
                     wiz.render_top_screen(top_left_fb);
                     wiz.render_bottom_screen(bot_fb);
                 }
                 oobe::OobeEvent::Completed(cfg) => {
+                    did_work = true;
                     desk.theme_idx = cfg.theme_idx;
                     desk.o3ds_ram_boost = cfg.o3ds_ram_boost;
                     in_oobe = false;
@@ -256,6 +269,7 @@ pub unsafe fn run_arm9_boot_menu_loop(
                 }
             }
         } else if !in_desktop {
+            let prev_cursor = menu.cursor;
             let mut ev = menu.handle_input(keys);
             if ev == boot_menu::MenuEvent::None {
                 if let touch::TouchEvent::Pressed(pt) = touch_ev {
@@ -265,9 +279,12 @@ pub unsafe fn run_arm9_boot_menu_loop(
             match ev {
                 boot_menu::MenuEvent::None => {}
                 boot_menu::MenuEvent::CursorMoved(_) => {
-                    menu.render_bottom_screen(bot_fb);
+                    did_work = true;
+                    // 局部髒列重繪：僅更新舊游標列與新游標列
+                    menu.render_cursor_delta(bot_fb, prev_cursor);
                 }
                 boot_menu::MenuEvent::EnterDesktop => {
+                    did_work = true;
                     in_desktop = true;
                     desk.render_top_stereo(top_left_fb, top_right_opt.as_deref_mut());
                     desk.render_bottom(bot_fb);
@@ -290,10 +307,16 @@ pub unsafe fn run_arm9_boot_menu_loop(
             match act {
                 desktop::DesktopAction::None => {}
                 desktop::DesktopAction::Redraw => {
+                    did_work = true;
                     desk.render_top_stereo(top_left_fb, top_right_opt.as_deref_mut());
                     desk.render_bottom(bot_fb);
                 }
+                desktop::DesktopAction::RedrawOverlay => {
+                    did_work = true;
+                    desk.render_overlay_panel(bot_fb);
+                }
                 desktop::DesktopAction::BackToBootMenu => {
+                    did_work = true;
                     in_desktop = false;
                     menu.render_top_screen(top_left_fb);
                     menu.render_bottom_screen(bot_fb);
@@ -301,6 +324,13 @@ pub unsafe fn run_arm9_boot_menu_loop(
                 desktop::DesktopAction::Chainload(selection) => {
                     return selection;
                 }
+            }
+        }
+
+        // 無輸入事件時於 ARM9 I-Cache 內執行輕量退避延遲，避免 134MHz 滿載轟炸 AHB/APB 周邊匯流排
+        if !did_work && keys.0 == 0 && !touch_tracker.is_pen_down() {
+            for _ in 0..4096u32 {
+                core::hint::spin_loop();
             }
         }
     }

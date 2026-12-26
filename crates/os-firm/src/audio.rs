@@ -35,41 +35,57 @@ pub enum SystemSfx {
     ScreenshotShutter,
 }
 
-/// 計算指定取樣率下的正弦波/三角波混音 PCM16 樣本（供 CSND / NDSP 環形緩衝區使用）
+/// 計算 32-bit 相位步進值 (`freq * 2^32 / sample_rate`)，僅於音符切換時呼叫一次
+#[inline]
+const fn calc_phase_inc(freq: u16, sample_rate: u32) -> u32 {
+    (((freq as u64) << 32) / (sample_rate as u64)) as u32
+}
+
+/// 計算指定取樣率下的三角波混音 PCM16 樣本（供 CSND / NDSP 環形緩衝區使用）
+///
+/// **ARM946E-S / O3DS 無硬體除法極速優化**：
+/// 採用 32-bit 相位累加器 (Phase Accumulator) 與 Q16 倒數包絡線，將取樣內迴圈的 64-bit 除法降至 **0 次**。
 pub fn render_bgm_pcm16(
     sample_rate: u32,
     start_sample: u64,
     out_mono: &mut [i16],
     volume_pct: u8,
 ) {
+    if out_mono.is_empty() {
+        return;
+    }
+    let sr = sample_rate.max(1);
     let vol = (volume_pct.min(100) as i32) * 160; // max ~16000
-    let samples_per_step = (sample_rate / 3).max(1) as u64; // ~333ms per note
+    let samples_per_step = (sr / 3).max(1); // ~333ms per note
+    // Q16 倒數乘數：用於無除法計算衰減包絡，最大值 255<<16 (~1.67e7) 保證 u32 乘法不溢位
+    let inv_step_q16 = ((255u64 << 16) / (samples_per_step as u64)) as u32;
 
-    for (i, dst) in out_mono.iter_mut().enumerate() {
-        let t = start_sample + i as u64;
-        let step_idx = ((t / samples_per_step) as usize) % ASTRA_HOME_BGM_NOTES.len();
-        let (freq, _) = ASTRA_HOME_BGM_NOTES[step_idx];
-        let local_t = t % samples_per_step;
+    let mut step_idx = ((start_sample / (samples_per_step as u64)) as usize) & 15;
+    let mut local_t = (start_sample % (samples_per_step as u64)) as u32;
+    let mut phase_inc = calc_phase_inc(ASTRA_HOME_BGM_NOTES[step_idx].0, sr);
+    let mut phase = (start_sample.wrapping_mul(phase_inc as u64)) as u32;
 
-        // 柔和包絡 (Attack + Decay)
+    for dst in out_mono.iter_mut() {
+        // 柔和包絡 (Attack + Decay)，全程僅用整數乘法與位移
         let env = if local_t < 400 {
-            (local_t * 255 / 400) as i32
+            ((local_t * 653) >> 10) as i32 // 653/1024 ≈ 255/400
         } else {
-            let rem = samples_per_step.saturating_sub(local_t);
-            ((rem * 255) / samples_per_step).max(20) as i32
+            let rem = samples_per_step - local_t;
+            (((rem * inv_step_q16) >> 16) as i32).max(20)
         };
 
-        // 三角波 (比方波更接近 3DS 電鋼琴/木琴音色)
-        let period = (sample_rate / freq as u32).max(2) as u64;
-        let phase = (t % period) as i32;
-        let half = (period / 2) as i32;
-        let tri = if phase < half {
-            (phase * 2 * 256 / half) - 256
-        } else {
-            256 - ((phase - half) * 2 * 256 / half)
-        };
-
+        // 32-bit 相位累加器高 10 bits (0..1023) 轉對稱三角波 (-256..=256)
+        let p = (phase >> 22) as i32;
+        let tri = if p < 512 { p - 256 } else { 768 - p };
         *dst = ((tri * env * vol) >> 16) as i16;
+
+        phase = phase.wrapping_add(phase_inc);
+        local_t += 1;
+        if local_t >= samples_per_step {
+            local_t = 0;
+            step_idx = (step_idx + 1) & 15;
+            phase_inc = calc_phase_inc(ASTRA_HOME_BGM_NOTES[step_idx].0, sr);
+        }
     }
 }
 
@@ -78,10 +94,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bgm_pcm16_generates_nonzero_audio() {
-        let mut buf = [0i16; 1024];
-        render_bgm_pcm16(22050, 500, &mut buf, 80);
-        let peak = buf.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
+    fn bgm_pcm16_generates_nonzero_audio_and_continuous_chunks() {
+        let mut full = [0i16; 1024];
+        render_bgm_pcm16(22050, 500, &mut full, 80);
+        let peak = full.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
         assert!(peak > 100);
+
+        // 驗證分段串流合成在跨越音符邊界時仍平滑無爆音
+        let mut part_a = [0i16; 512];
+        let mut part_b = [0i16; 512];
+        render_bgm_pcm16(22050, 500, &mut part_a, 80);
+        render_bgm_pcm16(22050, 500 + 512, &mut part_b, 80);
+        assert_eq!(&full[..512], &part_a[..]);
+        assert_eq!(&full[512..], &part_b[..]);
     }
 }

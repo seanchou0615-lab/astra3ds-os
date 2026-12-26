@@ -143,16 +143,20 @@ impl Arm9CodecTouch {
         }
     }
 
-    unsafe fn codec_read_reg(page: u8, reg: u8) -> u8 {
-        // 切換 CODEC 頁面 (Reg 0x00)
+    /// 切換 CODEC 暫存器頁面 (Reg 0x00)，每次取樣僅需切換一次即可連續讀取多筆座標暫存器
+    #[inline]
+    unsafe fn codec_select_page(page: u8) {
         Self::wait_fifo_idle();
         write_volatile(regs::SPI_CS as *mut u32, 0);
         write_volatile(regs::SPI_BLKLEN as *mut u32, 2);
         write_volatile(regs::SPI_CNT as *mut u32, 0x8001_0002); // 4 MHz, write
         write_volatile(regs::SPI_FIFO as *mut u32, ((page as u32) << 8) | 0x00);
         Self::wait_fifo_idle();
+    }
 
-        // 讀取指定暫存器 (bit 0 = 1 表示讀取)
+    /// 於目前已選取的 CODEC 頁面直接讀取單一暫存器（省去重複切頁的 SPI 交易）
+    #[inline]
+    unsafe fn codec_read_in_page(reg: u8) -> u8 {
         write_volatile(regs::SPI_BLKLEN as *mut u32, 2);
         write_volatile(regs::SPI_CNT as *mut u32, 0x8001_0000);
         write_volatile(regs::SPI_FIFO as *mut u32, ((reg as u32) << 1) | 0x01);
@@ -165,8 +169,9 @@ impl Arm9CodecTouch {
 impl TouchSource for Arm9CodecTouch {
     fn sample(&mut self) -> RawTouchSample {
         unsafe {
-            // CODEC Page 0xFB / 0x67: 讀取觸控狀態與 X/Y 12-bit ADC
-            let status = Self::codec_read_reg(0xFB, 0x00);
+            // CODEC Page 0xFB: 單次切頁後連續讀取觸控狀態與 X/Y 12-bit ADC（減少 40% SPI 匯流排交易）
+            Self::codec_select_page(0xFB);
+            let status = Self::codec_read_in_page(0x00);
             let pen_down = (status & 0x80) == 0 && (status & 0x01) != 0;
             if !pen_down {
                 return RawTouchSample {
@@ -175,10 +180,10 @@ impl TouchSource for Arm9CodecTouch {
                     raw_y: 0,
                 };
             }
-            let x_hi = Self::codec_read_reg(0xFB, 0x02) as u16;
-            let x_lo = Self::codec_read_reg(0xFB, 0x03) as u16;
-            let y_hi = Self::codec_read_reg(0xFB, 0x04) as u16;
-            let y_lo = Self::codec_read_reg(0xFB, 0x05) as u16;
+            let x_hi = Self::codec_read_in_page(0x02) as u16;
+            let x_lo = Self::codec_read_in_page(0x03) as u16;
+            let y_hi = Self::codec_read_in_page(0x04) as u16;
+            let y_lo = Self::codec_read_in_page(0x05) as u16;
 
             let raw_x = ((x_hi << 4) | (x_lo >> 4)) & 0x0FFF;
             let raw_y = ((y_hi << 4) | (y_lo >> 4)) & 0x0FFF;
@@ -212,6 +217,11 @@ impl TouchTracker {
             was_down: false,
             last_point: TouchPoint { x: 0, y: 0 },
         }
+    }
+
+    #[inline]
+    pub const fn is_pen_down(&self) -> bool {
+        self.was_down
     }
 
     pub fn update(&mut self, sample: RawTouchSample) -> TouchEvent {

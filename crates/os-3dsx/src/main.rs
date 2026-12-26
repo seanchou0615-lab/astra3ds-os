@@ -24,18 +24,15 @@ pub unsafe extern "C" fn kmain_3dsx() {
     use os_firm::desktop::{BareMetalDesktop, DesktopAction};
     use os_firm::{PadKeys, ScreenKind};
 
-    // 在 3DSX Userland 中透過靜態雙螢幕緩衝區預覽與 BGM 音訊合成測試
-    // （實機 Gsp/Hid/Csnd 服務可透過 os-loader IPC 呼叫）
-    static mut TOP_L: [u8; ScreenKind::Top.framebuffer_bytes()] =
-        [0u8; ScreenKind::Top.framebuffer_bytes()];
-    static mut TOP_R: [u8; ScreenKind::Top.framebuffer_bytes()] =
+    // 針對 Old 3DS 64MB 緊湊記憶體優化：單一上螢幕緩衝區複用，直接省下 288 KB (.bss 減少 35%)
+    static mut TOP_FB: [u8; ScreenKind::Top.framebuffer_bytes()] =
         [0u8; ScreenKind::Top.framebuffer_bytes()];
     static mut BOT: [u8; ScreenKind::Bottom.framebuffer_bytes()] =
         [0u8; ScreenKind::Bottom.framebuffer_bytes()];
     static mut AUDIO_BUF: [i16; 512] = [0i16; 512];
 
     let mut desk = BareMetalDesktop::new();
-    desk.render_top_stereo(&mut TOP_L, Some(&mut TOP_R));
+    desk.render_top_stereo(&mut TOP_FB, None);
     desk.render_bottom(&mut BOT);
     render_bgm_pcm16(22050, 0, &mut AUDIO_BUF, 80);
 
