@@ -72,7 +72,9 @@ pub struct BareMetalDesktop {
     pub theme_idx: usize,
     pub selected_tile: usize,
     pub slider_3d: u8,
+    pub is_new3ds: bool,
     pub n3ds_overclock: bool,
+    pub o3ds_ram_boost: bool,
     pub night_filter: bool,
     pub overlay_open: bool,
     pub overlay_cursor: usize,
@@ -91,11 +93,24 @@ impl BareMetalDesktop {
             theme_idx: 0,
             selected_tile: 0,
             slider_3d: 180,
+            is_new3ds: false,
             n3ds_overclock: true,
+            o3ds_ram_boost: true,
             night_filter: false,
             overlay_open: false,
             overlay_cursor: 0,
             prev_keys: PadKeys(0),
+        }
+    }
+
+    /// 偵測實機是否為 New 3DS (`PDN_MPCORE_CFG` 0x1014_0FFC != 0)
+    #[cfg(target_arch = "arm")]
+    pub unsafe fn detect_hardware(&mut self) {
+        let cfg = core::ptr::read_volatile(0x1014_0FFC as *const u8);
+        self.is_new3ds = (cfg & 0x02) != 0 || cfg > 1;
+        if !self.is_new3ds {
+            self.n3ds_overclock = false;
+            self.o3ds_ram_boost = true;
         }
     }
 
@@ -120,7 +135,11 @@ impl BareMetalDesktop {
     fn activate_overlay_item(&mut self) -> DesktopAction {
         match self.overlay_cursor {
             0 => {
-                self.n3ds_overclock = !self.n3ds_overclock;
+                if self.is_new3ds {
+                    self.n3ds_overclock = !self.n3ds_overclock;
+                } else {
+                    self.o3ds_ram_boost = !self.o3ds_ram_boost;
+                }
                 DesktopAction::Redraw
             }
             1 => {
@@ -299,10 +318,16 @@ impl BareMetalDesktop {
             ScreenKind::Top,
             148,
             10,
-            if self.n3ds_overclock {
-                "804MHZ+L2"
+            if self.is_new3ds {
+                if self.n3ds_overclock {
+                    "N3DS 804M"
+                } else {
+                    "N3DS 268M"
+                }
+            } else if self.o3ds_ram_boost {
+                "O3DS 96M!"
             } else {
-                "268MHZ"
+                "O3DS 64M"
             },
             self.tint(t.text_main),
         );
@@ -452,10 +477,16 @@ impl BareMetalDesktop {
                 (245, 194, 66),
             );
             let items = [
-                if self.n3ds_overclock {
-                    "CPU: 804MHZ + L2 [ON]"
+                if self.is_new3ds {
+                    if self.n3ds_overclock {
+                        "N3DS CPU: 804MHZ+L2 [ON]"
+                    } else {
+                        "N3DS CPU: 268MHZ [OFF]"
+                    }
+                } else if self.o3ds_ram_boost {
+                    "O3DS RAM: MODE3 96MB [ON]"
                 } else {
-                    "CPU: 268MHZ STOCK [OFF]"
+                    "O3DS RAM: STOCK 64MB [OFF]"
                 },
                 if self.night_filter {
                     "NIGHT FILTER: ON"

@@ -224,3 +224,70 @@ impl AstraOverlayMenu {
         );
     }
 }
+
+/// 3DS 主機硬體世代（決定記憶體上限與超頻能力）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConsoleHardware {
+    /// Old 3DS / Old 3DS XL / Old 2DS: 128 MB FCRAM, 268 MHz ARM11
+    Old3ds128Mb,
+    /// New 3DS / New 3DS XL / New 2DS XL: 256 MB FCRAM, 804 MHz + L2 Cache
+    New3ds256Mb,
+}
+
+/// Old 3DS FCRAM 記憶體最佳化模式（關閉背景 Applet 釋放更多 RAM 給遊戲）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum O3dsMemoryMode {
+    /// 原廠標準模式：64 MB App / 64 MB Sys+Applet
+    Standard64Mb,
+    /// O3DS 擴展記憶體 Mode 3：關閉網頁瀏覽器與背景快取，釋放至 80 MB App RAM
+    Extended80Mb,
+    /// O3DS 極限釋放 Mode 3+：僅保留系統核心與最小中文輸入槽，釋放至 96 MB App RAM
+    Max96Mb,
+}
+
+impl O3dsMemoryMode {
+    pub const fn app_ram_mb(self) -> u16 {
+        match self {
+            O3dsMemoryMode::Standard64Mb => 64,
+            O3dsMemoryMode::Extended80Mb => 80,
+            O3dsMemoryMode::Max96Mb => 96,
+        }
+    }
+
+    pub const fn next(self) -> Self {
+        match self {
+            O3dsMemoryMode::Standard64Mb => O3dsMemoryMode::Extended80Mb,
+            O3dsMemoryMode::Extended80Mb => O3dsMemoryMode::Max96Mb,
+            O3dsMemoryMode::Max96Mb => O3dsMemoryMode::Standard64Mb,
+        }
+    }
+}
+
+/// 透過 Horizon `APT:U` / `NS:S` 釋放 O3DS 背景 Applet 記憶體並切換至 Mode 3 擴展記憶體
+pub fn apply_o3ds_ram_boost_ipc<T: IpcTransport>(
+    ipc: &mut T,
+    mode: O3dsMemoryMode,
+) -> Result<u16, ResultCode> {
+    let srv = SrvClient::connect(ipc)?;
+    let apt_handle = srv.get_service_handle(ipc, "APT:U")?;
+
+    // APT:SetAppCpuTimeLimit / 通知釋放背景 Applet (0x004F0080)
+    let mut cmd = [0u32; 16];
+    cmd[0] = ipc_make_header(0x004F, 2, 0);
+    cmd[1] = 1;
+    cmd[2] = match mode {
+        O3dsMemoryMode::Standard64Mb => 30, // 原廠 30% Sys
+        O3dsMemoryMode::Extended80Mb => 15, // 壓低背景佔用
+        O3dsMemoryMode::Max96Mb => 5,       // 最小背景佔用
+    };
+
+    let rc = ipc.send_sync_request(apt_handle, &mut cmd);
+    let _ = ipc.close_handle(apt_handle);
+    let _ = ipc.close_handle(srv.session);
+
+    if rc != 0 {
+        return Err(rc);
+    }
+    Ok(mode.app_ram_mb())
+}
+

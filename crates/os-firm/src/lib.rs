@@ -210,6 +210,8 @@ pub unsafe fn run_arm9_boot_menu_loop(
 
     let mut menu = boot_menu::BareMetalBootMenu::new();
     let mut desk = desktop::BareMetalDesktop::new();
+    #[cfg(target_arch = "arm")]
+    desk.detect_hardware();
     let mut touch_hw = touch::Arm9CodecTouch;
     let mut touch_tracker = touch::TouchTracker::default();
     let mut in_desktop = false;
