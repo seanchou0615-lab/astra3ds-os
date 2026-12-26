@@ -5,6 +5,7 @@
 //! - **下螢幕 (320x240)**：互動式開機/救援/私服模式選單（支援十字鍵上下選擇、`A` 執行）
 
 use crate::font::{draw_border_bgr8, draw_text_bgr8, fill_rect_bgr8};
+use crate::touch::{TouchPoint, TouchRect};
 use crate::{FirmHeader, McuPowerCommand, PadKeys, ScreenKind};
 
 /// 開機選單預設啟動模式選項
@@ -18,13 +19,15 @@ pub enum BootSelection {
     BootForceBrewtendo,
     /// 原廠離線相容模式 (Slot 1 Official)
     BootOfflineStock,
+    /// 進入星雙 3D 桌面與覆蓋選單 (支援觸控與 L+↓+Select)
+    EnterDesktop3d,
     /// 重新開機 (I2C MCU Reboot)
     RebootConsole,
     /// 安全關機 (I2C MCU PowerOff)
     PowerOffConsole,
 }
 
-pub const MENU_ITEMS: [(BootSelection, &str); 6] = [
+pub const MENU_ITEMS: [(BootSelection, &str); 7] = [
     (
         BootSelection::BootSmartDual,
         "開機: 雙私服 PRETENDO+BREWTENDO",
@@ -41,6 +44,10 @@ pub const MENU_ITEMS: [(BootSelection, &str); 6] = [
         BootSelection::BootOfflineStock,
         "開機: STOCK OFFLINE (SLOT 1)",
     ),
+    (
+        BootSelection::EnterDesktop3d,
+        "桌面: ASTRA3DS 3D 桌面與選單",
+    ),
     (BootSelection::RebootConsole, "重開機 REBOOT SYSTEM"),
     (BootSelection::PowerOffConsole, "關機 POWER OFF"),
 ];
@@ -51,10 +58,11 @@ pub enum MenuEvent {
     None,
     CursorMoved(usize),
     ChainloadHorizon(BootSelection),
+    EnterDesktop,
     McuPower(McuPowerCommand),
 }
 
-/// 裸機開機選單控制器（含按鍵邊緣觸發防彈跳）
+/// 裸機開機選單控制器（含按鍵邊緣觸發防彈跳與觸控點擊判定）
 pub struct BareMetalBootMenu {
     pub cursor: usize,
     prev_keys: PadKeys,
@@ -72,6 +80,28 @@ impl BareMetalBootMenu {
             cursor: 0,
             prev_keys: PadKeys(0),
         }
+    }
+
+    fn activate_cursor(&self) -> MenuEvent {
+        let (choice, _) = MENU_ITEMS[self.cursor];
+        match choice {
+            BootSelection::RebootConsole => MenuEvent::McuPower(McuPowerCommand::RebootSystem),
+            BootSelection::PowerOffConsole => MenuEvent::McuPower(McuPowerCommand::PowerOff),
+            BootSelection::EnterDesktop3d => MenuEvent::EnterDesktop,
+            mode => MenuEvent::ChainloadHorizon(mode),
+        }
+    }
+
+    /// 處理下螢幕觸控點擊 (320x240)，點選任一列直接移動游標並觸發
+    pub fn handle_touch(&mut self, pt: TouchPoint) -> MenuEvent {
+        for idx in 0..MENU_ITEMS.len() {
+            let row_y = (34 + idx * 25) as u16;
+            if TouchRect::new(10, row_y, 300, 22).contains(pt) {
+                self.cursor = idx;
+                return self.activate_cursor();
+            }
+        }
+        MenuEvent::None
     }
 
     /// 輸入當前按鍵狀態，以邊緣觸發 (Newly Pressed) 處理上下選單與確認
@@ -92,12 +122,10 @@ impl BareMetalBootMenu {
             return MenuEvent::CursorMoved(self.cursor);
         }
         if newly_pressed.is_pressed(PadKeys::A) {
-            let (choice, _) = MENU_ITEMS[self.cursor];
-            return match choice {
-                BootSelection::RebootConsole => MenuEvent::McuPower(McuPowerCommand::RebootSystem),
-                BootSelection::PowerOffConsole => MenuEvent::McuPower(McuPowerCommand::PowerOff),
-                mode => MenuEvent::ChainloadHorizon(mode),
-            };
+            return self.activate_cursor();
+        }
+        if newly_pressed.is_pressed(PadKeys::X) {
+            return MenuEvent::EnterDesktop;
         }
         MenuEvent::None
     }
@@ -125,7 +153,7 @@ impl BareMetalBootMenu {
             ScreenKind::Top,
             44,
             14,
-            "ASTRA3DS 星雙OS V1.0 [中文+雙私服]",
+            "ASTRA3DS 星雙OS V2.0 [中文+雙私服]",
             (255, 244, 204),
         );
 
@@ -203,7 +231,7 @@ impl BareMetalBootMenu {
         );
 
         for (idx, (_, label)) in MENU_ITEMS.iter().enumerate() {
-            let row_y = 38 + idx * 28;
+            let row_y = 34 + idx * 25;
             let selected = idx == self.cursor;
             if selected {
                 fill_rect_bgr8(
@@ -212,7 +240,7 @@ impl BareMetalBootMenu {
                     10,
                     row_y,
                     300,
-                    24,
+                    22,
                     (20, 132, 128),
                 );
                 draw_border_bgr8(
@@ -221,10 +249,10 @@ impl BareMetalBootMenu {
                     10,
                     row_y,
                     300,
-                    24,
+                    22,
                     (245, 198, 78),
                 );
-                draw_text_bgr8(bot_fb, ScreenKind::Bottom, 18, row_y + 6, ">", (255, 224, 96));
+                draw_text_bgr8(bot_fb, ScreenKind::Bottom, 18, row_y + 5, ">", (255, 224, 96));
             } else {
                 fill_rect_bgr8(
                     bot_fb,
@@ -232,7 +260,7 @@ impl BareMetalBootMenu {
                     10,
                     row_y,
                     300,
-                    24,
+                    22,
                     (18, 34, 48),
                 );
             }
@@ -241,15 +269,15 @@ impl BareMetalBootMenu {
             } else {
                 (168, 198, 206)
             };
-            draw_text_bgr8(bot_fb, ScreenKind::Bottom, 32, row_y + 6, label, fg);
+            draw_text_bgr8(bot_fb, ScreenKind::Bottom, 32, row_y + 5, label, fg);
         }
 
         draw_text_bgr8(
             bot_fb,
             ScreenKind::Bottom,
             12,
-            216,
-            "[UP/DOWN] SELECT   [A] CONFIRM",
+            218,
+            "[UP/DN/TOUCH]   [A] OK   [X] 3D DESKTOP",
             (130, 155, 190),
         );
     }

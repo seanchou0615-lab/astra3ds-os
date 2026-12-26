@@ -8,6 +8,7 @@ members = [
     "crates/os-net",
     "crates/os-pkg",
     "crates/os-shell",
+    "crates/os-3dsx",
 ]
 
 [workspace.package]

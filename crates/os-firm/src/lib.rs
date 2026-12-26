@@ -179,34 +179,95 @@ pub enum McuPowerCommand {
     RebootSystem = 1 << 2,
 }
 
+pub mod audio;
 pub mod boot_menu;
+pub mod chainload;
+pub mod desktop;
+pub mod fatfs;
 pub mod font;
 pub mod i2c_mcu;
+pub mod sdmmc;
+pub mod touch;
 
-/// ARM9 裸機硬體迴圈核心（由 `arm9_firm` binary 進入點呼叫，直接讀取 VRAM 與 `HID_PAD`）
-pub unsafe fn run_arm9_boot_menu_loop(top_fb_ptr: *mut u8, bot_fb_ptr: *mut u8) -> boot_menu::BootSelection {
-    let top_fb = core::slice::from_raw_parts_mut(top_fb_ptr, ScreenKind::Top.framebuffer_bytes());
+/// ARM9 裸機硬體迴圈核心（支援 D-Pad + SPI3 觸控筆 + 3D 桌面切換 + `L+↓+Select` 覆蓋選單）
+pub unsafe fn run_arm9_boot_menu_loop(
+    top_left_fb_ptr: *mut u8,
+    top_right_fb_ptr: *mut u8,
+    bot_fb_ptr: *mut u8,
+) -> boot_menu::BootSelection {
+    let top_left_fb =
+        core::slice::from_raw_parts_mut(top_left_fb_ptr, ScreenKind::Top.framebuffer_bytes());
+    let mut top_right_opt = if !top_right_fb_ptr.is_null() && top_right_fb_ptr != top_left_fb_ptr {
+        Some(core::slice::from_raw_parts_mut(
+            top_right_fb_ptr,
+            ScreenKind::Top.framebuffer_bytes(),
+        ))
+    } else {
+        None
+    };
     let bot_fb =
         core::slice::from_raw_parts_mut(bot_fb_ptr, ScreenKind::Bottom.framebuffer_bytes());
 
     let mut menu = boot_menu::BareMetalBootMenu::new();
-    menu.render_top_screen(top_fb);
+    let mut desk = desktop::BareMetalDesktop::new();
+    let mut touch_hw = touch::Arm9CodecTouch;
+    let mut touch_tracker = touch::TouchTracker::default();
+    let mut in_desktop = false;
+
+    menu.render_top_screen(top_left_fb);
     menu.render_bottom_screen(bot_fb);
 
     loop {
         let raw_pad = core::ptr::read_volatile(mmio::HID_PAD_REG as *const u16);
         let keys = PadKeys::from_raw_reg(raw_pad);
-        match menu.handle_input(keys) {
-            boot_menu::MenuEvent::None => {}
-            boot_menu::MenuEvent::CursorMoved(_) => {
-                menu.render_bottom_screen(bot_fb);
+        let touch_ev = touch_tracker.update(touch::TouchSource::sample(&mut touch_hw));
+
+        if !in_desktop {
+            let mut ev = menu.handle_input(keys);
+            if ev == boot_menu::MenuEvent::None {
+                if let touch::TouchEvent::Pressed(pt) = touch_ev {
+                    ev = menu.handle_touch(pt);
+                }
             }
-            boot_menu::MenuEvent::McuPower(cmd) => {
-                let mut bus = i2c_mcu::Arm9HwI2c2;
-                let _ = i2c_mcu::trigger_mcu_power(&mut bus, cmd);
+            match ev {
+                boot_menu::MenuEvent::None => {}
+                boot_menu::MenuEvent::CursorMoved(_) => {
+                    menu.render_bottom_screen(bot_fb);
+                }
+                boot_menu::MenuEvent::EnterDesktop => {
+                    in_desktop = true;
+                    desk.render_top_stereo(top_left_fb, top_right_opt.as_deref_mut());
+                    desk.render_bottom(bot_fb);
+                }
+                boot_menu::MenuEvent::McuPower(cmd) => {
+                    let mut bus = i2c_mcu::Arm9HwI2c2;
+                    let _ = i2c_mcu::trigger_mcu_power(&mut bus, cmd);
+                }
+                boot_menu::MenuEvent::ChainloadHorizon(selection) => {
+                    return selection;
+                }
             }
-            boot_menu::MenuEvent::ChainloadHorizon(selection) => {
-                return selection;
+        } else {
+            let mut act = desk.handle_keys(keys);
+            if act == desktop::DesktopAction::None {
+                if let touch::TouchEvent::Pressed(pt) = touch_ev {
+                    act = desk.handle_touch(pt);
+                }
+            }
+            match act {
+                desktop::DesktopAction::None => {}
+                desktop::DesktopAction::Redraw => {
+                    desk.render_top_stereo(top_left_fb, top_right_opt.as_deref_mut());
+                    desk.render_bottom(bot_fb);
+                }
+                desktop::DesktopAction::BackToBootMenu => {
+                    in_desktop = false;
+                    menu.render_top_screen(top_left_fb);
+                    menu.render_bottom_screen(bot_fb);
+                }
+                desktop::DesktopAction::Chainload(selection) => {
+                    return selection;
+                }
             }
         }
     }

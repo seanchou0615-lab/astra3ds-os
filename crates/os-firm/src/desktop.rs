@@ -1,0 +1,537 @@
+//! `desktop`: 3DS 裸機立體 3D 雙螢幕桌面與 `L + ↓ + Select` 系統覆蓋選單 (`#![no_std]`)
+//!
+//! 直接在 ARM9 `.firm` 開機環境執行，整合：
+//! - **上螢幕裸眼 3D 雙緩衝區視差渲染**（左眼 + 右眼，依 3D 滑桿調整視差）
+//! - **下螢幕 3x2 觸控圖示磚 + 頂部 4 顆快捷按鈕**（支援十字鍵與觸控筆點擊）
+//! - **遊戲/系統中 `L + ↓ + Select` 覆蓋選單**：804MHz+L2 超頻標記、夜間護眼濾鏡、私服策略切換、佈景主題切換、一鍵鏈式進入 Horizon
+
+use crate::boot_menu::BootSelection;
+use crate::font::{draw_border_bgr8, draw_text_bgr8, fill_rect_bgr8};
+use crate::touch::{TouchPoint, TouchRect};
+use crate::{PadKeys, ScreenKind};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BareTheme {
+    pub name: &'static str,
+    pub bg_dark: (u8, u8, u8),
+    pub top_bar: (u8, u8, u8),
+    pub card_fill: (u8, u8, u8),
+    pub accent_primary: (u8, u8, u8),
+    pub accent_gold: (u8, u8, u8),
+    pub text_main: (u8, u8, u8),
+}
+
+pub const THEMES: [BareTheme; 3] = [
+    BareTheme {
+        name: "ASTRA TEAL",
+        bg_dark: (9, 18, 28),
+        top_bar: (14, 78, 86),
+        card_fill: (18, 34, 48),
+        accent_primary: (24, 198, 184),
+        accent_gold: (245, 194, 66),
+        text_main: (240, 248, 255),
+    },
+    BareTheme {
+        name: "SAKURA PINK",
+        bg_dark: (32, 18, 28),
+        top_bar: (128, 52, 86),
+        card_fill: (52, 28, 44),
+        accent_primary: (244, 138, 178),
+        accent_gold: (255, 218, 142),
+        text_main: (255, 245, 250),
+    },
+    BareTheme {
+        name: "PEARL WHITE",
+        bg_dark: (224, 232, 242),
+        top_bar: (48, 112, 196),
+        card_fill: (248, 250, 255),
+        accent_primary: (36, 118, 218),
+        accent_gold: (228, 146, 24),
+        text_main: (24, 34, 52),
+    },
+];
+
+pub const TILES: [(&str, &str); 6] = [
+    ("SMART DUAL", "PRETENDO+BREW"),
+    ("PRETENDO", "SLOT 2 PNID"),
+    ("BREWTENDO", "SLOT 3 ESHOP"),
+    ("STOCK", "SLOT 1 OFFLINE"),
+    ("NDS / GBA", "TWL+AGB COMPAT"),
+    ("OVERLAY", "L+DN+SELECT"),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DesktopAction {
+    None,
+    Redraw,
+    Chainload(BootSelection),
+    BackToBootMenu,
+}
+
+pub struct BareMetalDesktop {
+    pub theme_idx: usize,
+    pub selected_tile: usize,
+    pub slider_3d: u8,
+    pub n3ds_overclock: bool,
+    pub night_filter: bool,
+    pub overlay_open: bool,
+    pub overlay_cursor: usize,
+    prev_keys: PadKeys,
+}
+
+impl Default for BareMetalDesktop {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl BareMetalDesktop {
+    pub const fn new() -> Self {
+        Self {
+            theme_idx: 0,
+            selected_tile: 0,
+            slider_3d: 180,
+            n3ds_overclock: true,
+            night_filter: false,
+            overlay_open: false,
+            overlay_cursor: 0,
+            prev_keys: PadKeys(0),
+        }
+    }
+
+    pub fn theme(&self) -> &'static BareTheme {
+        &THEMES[self.theme_idx % THEMES.len()]
+    }
+
+    fn activate_tile(&mut self) -> DesktopAction {
+        match self.selected_tile {
+            0 => DesktopAction::Chainload(BootSelection::BootSmartDual),
+            1 => DesktopAction::Chainload(BootSelection::BootForcePretendo),
+            2 => DesktopAction::Chainload(BootSelection::BootForceBrewtendo),
+            3 => DesktopAction::Chainload(BootSelection::BootOfflineStock),
+            4 => DesktopAction::Chainload(BootSelection::BootSmartDual),
+            _ => {
+                self.overlay_open = true;
+                DesktopAction::Redraw
+            }
+        }
+    }
+
+    fn activate_overlay_item(&mut self) -> DesktopAction {
+        match self.overlay_cursor {
+            0 => {
+                self.n3ds_overclock = !self.n3ds_overclock;
+                DesktopAction::Redraw
+            }
+            1 => {
+                self.night_filter = !self.night_filter;
+                DesktopAction::Redraw
+            }
+            2 => {
+                self.theme_idx = (self.theme_idx + 1) % THEMES.len();
+                DesktopAction::Redraw
+            }
+            3 => {
+                self.slider_3d = if self.slider_3d > 0 { 0 } else { 180 };
+                DesktopAction::Redraw
+            }
+            4 => DesktopAction::Chainload(BootSelection::BootSmartDual),
+            _ => {
+                self.overlay_open = false;
+                DesktopAction::BackToBootMenu
+            }
+        }
+    }
+
+    pub fn handle_keys(&mut self, current: PadKeys) -> DesktopAction {
+        let newly = PadKeys(current.0 & !self.prev_keys.0);
+        self.prev_keys = current;
+
+        if current.is_overlay_combo()
+            && (newly.0 & (PadKeys::L | PadKeys::DPAD_DOWN | PadKeys::SELECT)) != 0
+        {
+            self.overlay_open = !self.overlay_open;
+            return DesktopAction::Redraw;
+        }
+
+        if self.overlay_open {
+            if newly.is_pressed(PadKeys::B) {
+                self.overlay_open = false;
+                return DesktopAction::Redraw;
+            }
+            if newly.is_pressed(PadKeys::DPAD_DOWN) {
+                self.overlay_cursor = (self.overlay_cursor + 1) % 6;
+                return DesktopAction::Redraw;
+            }
+            if newly.is_pressed(PadKeys::DPAD_UP) {
+                self.overlay_cursor = if self.overlay_cursor == 0 {
+                    5
+                } else {
+                    self.overlay_cursor - 1
+                };
+                return DesktopAction::Redraw;
+            }
+            if newly.is_pressed(PadKeys::A) {
+                return self.activate_overlay_item();
+            }
+            return DesktopAction::None;
+        }
+
+        if newly.is_pressed(PadKeys::DPAD_RIGHT) {
+            self.selected_tile = (self.selected_tile + 1) % TILES.len();
+            return DesktopAction::Redraw;
+        }
+        if newly.is_pressed(PadKeys::DPAD_LEFT) {
+            self.selected_tile = if self.selected_tile == 0 {
+                TILES.len() - 1
+            } else {
+                self.selected_tile - 1
+            };
+            return DesktopAction::Redraw;
+        }
+        if newly.is_pressed(PadKeys::DPAD_DOWN) || newly.is_pressed(PadKeys::DPAD_UP) {
+            self.selected_tile = (self.selected_tile + 3) % TILES.len();
+            return DesktopAction::Redraw;
+        }
+        if newly.is_pressed(PadKeys::R) {
+            self.theme_idx = (self.theme_idx + 1) % THEMES.len();
+            return DesktopAction::Redraw;
+        }
+        if newly.is_pressed(PadKeys::A) {
+            return self.activate_tile();
+        }
+        if newly.is_pressed(PadKeys::B) {
+            return DesktopAction::BackToBootMenu;
+        }
+        DesktopAction::None
+    }
+
+    pub fn handle_touch(&mut self, pt: TouchPoint) -> DesktopAction {
+        if self.overlay_open {
+            for idx in 0..6 {
+                let ry = (50 + idx * 24) as u16;
+                if TouchRect::new(26, ry, 268, 22).contains(pt) {
+                    self.overlay_cursor = idx;
+                    return self.activate_overlay_item();
+                }
+            }
+            return DesktopAction::None;
+        }
+
+        // 頂部 4 顆快捷按鈕 (y: 6..28)
+        for i in 0..4 {
+            let bx = (10 + i * 76) as u16;
+            if TouchRect::new(bx, 6, 70, 22).contains(pt) {
+                match i {
+                    0 => return DesktopAction::BackToBootMenu,
+                    1 => {
+                        self.slider_3d = if self.slider_3d > 0 { 0 } else { 180 };
+                        return DesktopAction::Redraw;
+                    }
+                    2 => {
+                        self.overlay_open = true;
+                        return DesktopAction::Redraw;
+                    }
+                    _ => {
+                        self.theme_idx = (self.theme_idx + 1) % THEMES.len();
+                        return DesktopAction::Redraw;
+                    }
+                }
+            }
+        }
+
+        // 3x2 主圖示磚
+        for idx in 0..TILES.len() {
+            let col = idx % 3;
+            let row = idx / 3;
+            let tx = (12 + col * 100) as u16;
+            let ty = (44 + row * 82) as u16;
+            if TouchRect::new(tx, ty, 94, 72).contains(pt) {
+                if self.selected_tile == idx {
+                    return self.activate_tile();
+                } else {
+                    self.selected_tile = idx;
+                    return DesktopAction::Redraw;
+                }
+            }
+        }
+        DesktopAction::None
+    }
+
+    /// 渲染上螢幕裸眼立體 3D 雙緩衝區
+    pub fn render_top_stereo(&self, left_fb: &mut [u8], right_fb: Option<&mut [u8]>) {
+        let shift = ((self.slider_3d as isize) * 2) / 86;
+        self.render_top_eye(left_fb, -shift);
+        if let Some(rfb) = right_fb {
+            if self.slider_3d > 0 {
+                self.render_top_eye(rfb, shift);
+            } else {
+                let n = left_fb.len().min(rfb.len());
+                rfb[..n].copy_from_slice(&left_fb[..n]);
+            }
+        }
+    }
+
+    fn tint(&self, c: (u8, u8, u8)) -> (u8, u8, u8) {
+        if self.night_filter {
+            (c.0, (c.1 as u16 * 88 / 100) as u8, (c.2 as u16 * 62 / 100) as u8)
+        } else {
+            c
+        }
+    }
+
+    fn render_top_eye(&self, fb: &mut [u8], dx: isize) {
+        let t = self.theme();
+        fill_rect_bgr8(fb, ScreenKind::Top, 0, 0, 400, 240, self.tint(t.bg_dark));
+        fill_rect_bgr8(fb, ScreenKind::Top, 0, 0, 400, 28, self.tint(t.top_bar));
+        fill_rect_bgr8(fb, ScreenKind::Top, 0, 27, 400, 2, self.tint(t.accent_gold));
+
+        draw_text_bgr8(
+            fb,
+            ScreenKind::Top,
+            10,
+            10,
+            "ASTRA3DS 2.0",
+            self.tint(t.accent_gold),
+        );
+        draw_text_bgr8(
+            fb,
+            ScreenKind::Top,
+            148,
+            10,
+            if self.n3ds_overclock {
+                "804MHZ+L2"
+            } else {
+                "268MHZ"
+            },
+            self.tint(t.text_main),
+        );
+        draw_text_bgr8(
+            fb,
+            ScreenKind::Top,
+            268,
+            10,
+            if self.slider_3d > 0 { "3D:ON" } else { "3D:2D" },
+            self.tint(t.accent_primary),
+        );
+
+        let card_x = (36isize + dx).clamp(8, 72) as usize;
+        fill_rect_bgr8(
+            fb,
+            ScreenKind::Top,
+            card_x,
+            52,
+            328,
+            142,
+            self.tint(t.card_fill),
+        );
+        draw_border_bgr8(
+            fb,
+            ScreenKind::Top,
+            card_x,
+            52,
+            328,
+            142,
+            self.tint(t.accent_primary),
+        );
+        let (title, sub) = TILES[self.selected_tile];
+        draw_text_bgr8(
+            fb,
+            ScreenKind::Top,
+            card_x + 18,
+            72,
+            title,
+            self.tint(t.accent_gold),
+        );
+        draw_text_bgr8(
+            fb,
+            ScreenKind::Top,
+            card_x + 18,
+            98,
+            sub,
+            self.tint(t.text_main),
+        );
+        draw_text_bgr8(
+            fb,
+            ScreenKind::Top,
+            card_x + 18,
+            126,
+            "IME: BIG5 13K ZHUYIN+PINYIN",
+            self.tint(t.accent_primary),
+        );
+        draw_text_bgr8(
+            fb,
+            ScreenKind::Top,
+            card_x + 18,
+            152,
+            "[A] LAUNCH   [L+DN+SEL] OVERLAY",
+            self.tint(t.text_main),
+        );
+    }
+
+    /// 渲染下螢幕 320x240 觸控桌面或覆蓋選單
+    pub fn render_bottom(&self, bot_fb: &mut [u8]) {
+        let t = self.theme();
+        fill_rect_bgr8(bot_fb, ScreenKind::Bottom, 0, 0, 320, 240, self.tint(t.bg_dark));
+
+        let bar_labels = ["BOOT", "3D", "MENU", "THEME"];
+        for (i, lbl) in bar_labels.iter().enumerate() {
+            let bx = 10 + i * 76;
+            fill_rect_bgr8(bot_fb, ScreenKind::Bottom, bx, 6, 70, 22, self.tint(t.top_bar));
+            draw_border_bgr8(
+                bot_fb,
+                ScreenKind::Bottom,
+                bx,
+                6,
+                70,
+                22,
+                self.tint(t.accent_primary),
+            );
+            draw_text_bgr8(
+                bot_fb,
+                ScreenKind::Bottom,
+                bx + 12,
+                13,
+                lbl,
+                self.tint(t.text_main),
+            );
+        }
+
+        for (idx, (title, _)) in TILES.iter().enumerate() {
+            let col = idx % 3;
+            let row = idx / 3;
+            let tx = 12 + col * 100;
+            let ty = 44 + row * 82;
+            let sel = idx == self.selected_tile;
+            fill_rect_bgr8(
+                bot_fb,
+                ScreenKind::Bottom,
+                tx,
+                ty,
+                94,
+                72,
+                self.tint(t.card_fill),
+            );
+            draw_border_bgr8(
+                bot_fb,
+                ScreenKind::Bottom,
+                tx,
+                ty,
+                94,
+                72,
+                self.tint(if sel { t.accent_gold } else { t.accent_primary }),
+            );
+            draw_text_bgr8(
+                bot_fb,
+                ScreenKind::Bottom,
+                tx + 8,
+                ty + 30,
+                title,
+                self.tint(if sel { t.accent_gold } else { t.text_main }),
+            );
+        }
+
+        draw_text_bgr8(
+            bot_fb,
+            ScreenKind::Bottom,
+            12,
+            218,
+            "[TOUCH/DPAD] SELECT  [R] THEME",
+            self.tint(t.text_main),
+        );
+
+        if self.overlay_open {
+            fill_rect_bgr8(bot_fb, ScreenKind::Bottom, 20, 22, 280, 196, (10, 18, 28));
+            draw_border_bgr8(bot_fb, ScreenKind::Bottom, 20, 22, 280, 196, (245, 194, 66));
+            draw_text_bgr8(
+                bot_fb,
+                ScreenKind::Bottom,
+                32,
+                30,
+                "ASTRA OVERLAY [L+DN+SEL]",
+                (245, 194, 66),
+            );
+            let items = [
+                if self.n3ds_overclock {
+                    "CPU: 804MHZ + L2 [ON]"
+                } else {
+                    "CPU: 268MHZ STOCK [OFF]"
+                },
+                if self.night_filter {
+                    "NIGHT FILTER: ON"
+                } else {
+                    "NIGHT FILTER: OFF"
+                },
+                t.name,
+                if self.slider_3d > 0 {
+                    "3D PARALLAX: ON"
+                } else {
+                    "3D PARALLAX: OFF"
+                },
+                "BOOT HORIZON NOW",
+                "BACK TO BOOT MENU",
+            ];
+            for (idx, lbl) in items.iter().enumerate() {
+                let ry = 50 + idx * 24;
+                let active = idx == self.overlay_cursor;
+                fill_rect_bgr8(
+                    bot_fb,
+                    ScreenKind::Bottom,
+                    26,
+                    ry,
+                    268,
+                    20,
+                    if active { (20, 132, 128) } else { (18, 32, 46) },
+                );
+                draw_text_bgr8(
+                    bot_fb,
+                    ScreenKind::Bottom,
+                    34,
+                    ry + 6,
+                    lbl,
+                    if active {
+                        (255, 255, 255)
+                    } else {
+                        (180, 210, 220)
+                    },
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bare_metal_desktop_overlay_and_touch() {
+        let mut desk = BareMetalDesktop::new();
+        assert!(!desk.overlay_open);
+        // L + Down + Select toggles overlay
+        assert_eq!(
+            desk.handle_keys(PadKeys(PadKeys::L | PadKeys::DPAD_DOWN | PadKeys::SELECT)),
+            DesktopAction::Redraw
+        );
+        assert!(desk.overlay_open);
+
+        // Toggle 804MHz overclock off via A
+        assert_eq!(desk.handle_keys(PadKeys(0)), DesktopAction::None);
+        assert_eq!(desk.handle_keys(PadKeys(PadKeys::A)), DesktopAction::Redraw);
+        assert!(!desk.n3ds_overclock);
+
+        // Close overlay with B
+        assert_eq!(desk.handle_keys(PadKeys(PadKeys::B)), DesktopAction::Redraw);
+        assert!(!desk.overlay_open);
+
+        // Touch tile 1 twice -> Chainload Pretendo
+        assert_eq!(
+            desk.handle_touch(TouchPoint { x: 140, y: 70 }),
+            DesktopAction::Redraw
+        );
+        assert_eq!(
+            desk.handle_touch(TouchPoint { x: 140, y: 70 }),
+            DesktopAction::Chainload(BootSelection::BootForcePretendo)
+        );
+    }
+}
