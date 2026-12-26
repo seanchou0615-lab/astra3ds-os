@@ -30,10 +30,10 @@ echo "[3/5] 封裝 3DS 實機可開機 .firm -> sdcard/luma/payloads/astra3ds_os
 rm -f sdcard/luma/payloads/rust3ds_os.firm
 python3 tools/pack_firm.py --arm9 "$ARM9_BIN" -o sdcard/luma/payloads/astra3ds_os.firm
 
-echo "[4/5] 封裝實機 SD 卡發行壓縮包 -> release/astra3ds-os-v1.0-sdcard.zip"
+echo "[4/5] 封裝實機 SD 卡發行壓縮包 -> release/astra3ds-os-v2.0-sdcard.zip"
 mkdir -p release
-rm -f release/astra3ds-os-v1.0-sdcard.zip
-(cd sdcard && zip -qr ../release/astra3ds-os-v1.0-sdcard.zip .)
+rm -f release/astra3ds-os-v2.0-sdcard.zip
+(cd sdcard && zip -qr ../release/astra3ds-os-v2.0-sdcard.zip .)
 
 echo "[5/5] 執行全模組單元測試與萬字詞庫/雙私服/QR 模擬驗證..."
 cargo test --quiet

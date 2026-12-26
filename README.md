@@ -1,4 +1,4 @@
-# 星雙系統 Astra3DS OS v1.0
+# 星雙系統 Astra3DS OS v2.0
 
 以 **Rust (`#![no_std]`)** 打造的 Nintendo 3DS 自製微核心擴充系統，結合**雙核心（ARM9 + ARM11）**、**雙螢幕星夜青金介面**、**注音 + 拼音雙中文輸入（內建台灣 Big5 13,059 萬字詞庫）** 與 **Pretendo + Brewtendo 雙私服智慧分流**。
 
@@ -16,6 +16,12 @@
    - **ACT 帳號槽嚴格隔離**：一般連線對戰遊戲自動走 **Pretendo Network (`Slot 2` PNID)**；開啟 **Nintendo eShop** 或 **徽章夾娃娃機（Badge Arcade）** 時自動切換至 **Brewtendo Network (`Slot 3` Axiom + Proxy)**。
 4. **外鏡頭 QR Code 掃碼下載與開源軟體商店 (`os-pkg`)**：
    - 透過 `cam:u` 啟動外鏡頭掃描 QR Code，並由 `http:C` 安全下載合法無 DRM 開源套件（`.3dsx`、`.nds`、`.unistore`、`.r3dc`、`.firm`），預設相容 **Universal-Updater (`Universal-DB`)**。
+
+## v2.0 新功能
+
+5. **立體 3D 雙緩衝桌面 (`os-shell::desktop_ui`)**：上螢幕依 3D 滑桿產生左右眼視差，內建 3 套主題，下螢幕為觸控圖示格。
+6. **Astra 系統覆蓋選單 (`os-shell::overlay`)**：遊戲中按 `L + ↓ + Select` 叫出；支援 New 3DS 804 MHz + L2 快取超頻（PTMSYSM `0x0818`）、24-bit BMP 截圖（自動轉正）、夜間濾鏡、私服策略切換與強制結束。
+7. **互動模擬器**：`astra3ds_console_studio.html` 可在瀏覽器中完整體驗 New 3DS XL 外觀、注音/拼音輸入、商店與覆蓋選單。
 
 ## 模組一覽
 

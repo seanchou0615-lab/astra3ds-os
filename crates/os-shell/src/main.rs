@@ -49,7 +49,7 @@ fn main() {
     assert!(combo_test.is_overlay_combo());
 
     println!("==============================================================");
-    println!("  Rust3DS-OS v0.2 — 全模組整合驗證 (FIRM + IME + LOADER + NET)");
+    println!("  Astra3DS OS v2.0 — 全模組整合驗證 (FIRM + IME + LOADER + NET + 3D 桌面 + 覆蓋選單)");
     println!("==============================================================");
 
     if !dict_bytes.is_empty() {

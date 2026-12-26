@@ -4,18 +4,18 @@ version = 4
 
 [[package]]
 name = "os-firm"
-version = "0.3.0"
+version = "2.0.0"
 
 [[package]]
 name = "os-ime"
-version = "0.3.0"
+version = "2.0.0"
 dependencies = [
  "os-firm",
 ]
 
 [[package]]
 name = "os-loader"
-version = "0.3.0"
+version = "2.0.0"
 dependencies = [
  "os-ime",
  "os-net",
@@ -23,15 +23,15 @@ dependencies = [
 
 [[package]]
 name = "os-nds"
-version = "0.3.0"
+version = "2.0.0"
 
 [[package]]
 name = "os-net"
-version = "0.3.0"
+version = "2.0.0"
 
 [[package]]
 name = "os-pkg"
-version = "0.3.0"
+version = "2.0.0"
 dependencies = [
  "os-firm",
  "os-loader",
@@ -39,7 +39,7 @@ dependencies = [
 
 [[package]]
 name = "os-shell"
-version = "0.3.0"
+version = "2.0.0"
 dependencies = [
  "os-firm",
  "os-ime",
