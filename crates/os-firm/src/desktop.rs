@@ -546,7 +546,13 @@ mod tests {
         );
         assert!(desk.overlay_open);
 
-        // Toggle 804MHz overclock off via A
+        // Toggle O3DS RAM boost off via A (default is O3DS)
+        assert_eq!(desk.handle_keys(PadKeys(0)), DesktopAction::None);
+        assert_eq!(desk.handle_keys(PadKeys(PadKeys::A)), DesktopAction::Redraw);
+        assert!(!desk.o3ds_ram_boost);
+
+        // Switch to N3DS mode and toggle 804MHz overclock off via A
+        desk.is_new3ds = true;
         assert_eq!(desk.handle_keys(PadKeys(0)), DesktopAction::None);
         assert_eq!(desk.handle_keys(PadKeys(PadKeys::A)), DesktopAction::Redraw);
         assert!(!desk.n3ds_overclock);
