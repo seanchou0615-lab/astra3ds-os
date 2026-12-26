@@ -269,6 +269,137 @@ pub fn patch_ascii_endpoint_in_place(
     patched_count
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoginError {
+    EmptyUsername,
+    EmptyPassword,
+    TooLong,
+    InvalidSlot,
+}
+
+/// 單一私服槽位帳號登入狀態（嚴格隔離 Slot 2 Pretendo 與 Slot 3 Brewtendo）
+#[derive(Clone, Copy, Debug)]
+pub struct PrivateServerAccount {
+    pub slot: AccountSlot,
+    pub account_id: [u8; 32],
+    pub account_id_len: usize,
+    pub logged_in: bool,
+    pub token_hash: u64,
+}
+
+impl PrivateServerAccount {
+    pub const fn empty(slot: AccountSlot) -> Self {
+        Self {
+            slot,
+            account_id: [0u8; 32],
+            account_id_len: 0,
+            logged_in: false,
+            token_hash: 0,
+        }
+    }
+
+    pub fn id_str(&self) -> &str {
+        core::str::from_utf8(&self.account_id[..self.account_id_len]).unwrap_or("")
+    }
+
+    pub fn login(&mut self, username: &str, password: &str) -> Result<(), LoginError> {
+        let u = username.trim();
+        if u.is_empty() {
+            return Err(LoginError::EmptyUsername);
+        }
+        if password.is_empty() {
+            return Err(LoginError::EmptyPassword);
+        }
+        if u.len() > self.account_id.len() {
+            return Err(LoginError::TooLong);
+        }
+        self.account_id.fill(0);
+        self.account_id[..u.len()].copy_from_slice(u.as_bytes());
+        self.account_id_len = u.len();
+        // FNV-1a 64-bit session token digest (不保留明文密碼於常駐記憶體)
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in u.bytes().chain(password.bytes()) {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        self.token_hash = h;
+        self.logged_in = true;
+        Ok(())
+    }
+
+    pub fn logout(&mut self) {
+        self.logged_in = false;
+        self.token_hash = 0;
+    }
+}
+
+/// 星雙系統用戶名稱與雙私服登入管理員 (`#![no_std]`)
+#[derive(Clone, Copy, Debug)]
+pub struct AccountManager {
+    pub display_name: [u8; 48],
+    pub display_name_len: usize,
+    pub pretendo_slot2: PrivateServerAccount,
+    pub brewtendo_slot3: PrivateServerAccount,
+}
+
+impl Default for AccountManager {
+    fn default() -> Self {
+        Self::new("星雙玩家")
+    }
+}
+
+impl AccountManager {
+    pub fn new(initial_name: &str) -> Self {
+        let mut mgr = Self {
+            display_name: [0u8; 48],
+            display_name_len: 0,
+            pretendo_slot2: PrivateServerAccount::empty(AccountSlot::PretendoPnid),
+            brewtendo_slot3: PrivateServerAccount::empty(AccountSlot::BrewtendoAxiom),
+        };
+        let _ = mgr.set_display_name(initial_name);
+        mgr
+    }
+
+    pub fn display_name_str(&self) -> &str {
+        core::str::from_utf8(&self.display_name[..self.display_name_len]).unwrap_or("玩家")
+    }
+
+    pub fn set_display_name(&mut self, name: &str) -> Result<(), LoginError> {
+        let n = name.trim();
+        if n.is_empty() {
+            return Err(LoginError::EmptyUsername);
+        }
+        if n.len() > self.display_name.len() {
+            return Err(LoginError::TooLong);
+        }
+        self.display_name.fill(0);
+        self.display_name[..n.len()].copy_from_slice(n.as_bytes());
+        self.display_name_len = n.len();
+        Ok(())
+    }
+
+    pub fn login_slot(
+        &mut self,
+        slot: AccountSlot,
+        account_id: &str,
+        password: &str,
+    ) -> Result<(), LoginError> {
+        match slot {
+            AccountSlot::PretendoPnid => self.pretendo_slot2.login(account_id, password),
+            AccountSlot::BrewtendoAxiom => self.brewtendo_slot3.login(account_id, password),
+            AccountSlot::NintendoOfficial => Err(LoginError::InvalidSlot),
+        }
+    }
+
+    pub fn logout_slot(&mut self, slot: AccountSlot) {
+        match slot {
+            AccountSlot::PretendoPnid => self.pretendo_slot2.logout(),
+            AccountSlot::BrewtendoAxiom => self.brewtendo_slot3.logout(),
+            AccountSlot::NintendoOfficial => {}
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -307,5 +438,27 @@ mod tests {
         assert_eq!(&fake_rodata[fake_rodata.len() - 11..], b"TAIL_MARKER");
         assert_eq!(&fake_rodata[5..5 + repl.len()], repl);
         assert_eq!(fake_rodata[5 + repl.len()], 0);
+    }
+
+    #[test]
+    fn account_manager_supports_username_and_dual_server_login() {
+        let mut mgr = AccountManager::new("小智");
+        assert_eq!(mgr.display_name_str(), "小智");
+        assert!(!mgr.pretendo_slot2.logged_in);
+        assert!(!mgr.brewtendo_slot3.logged_in);
+
+        mgr.login_slot(AccountSlot::PretendoPnid, "pnid_taiwan", "pass123")
+            .unwrap();
+        mgr.login_slot(AccountSlot::BrewtendoAxiom, "axiom_shop", "pass456")
+            .unwrap();
+
+        assert!(mgr.pretendo_slot2.logged_in);
+        assert_eq!(mgr.pretendo_slot2.id_str(), "pnid_taiwan");
+        assert!(mgr.brewtendo_slot3.logged_in);
+        assert_eq!(mgr.brewtendo_slot3.id_str(), "axiom_shop");
+
+        mgr.logout_slot(AccountSlot::PretendoPnid);
+        assert!(!mgr.pretendo_slot2.logged_in);
+        assert!(mgr.brewtendo_slot3.logged_in);
     }
 }
