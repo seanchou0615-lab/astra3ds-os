@@ -186,14 +186,16 @@ pub mod desktop;
 pub mod fatfs;
 pub mod font;
 pub mod i2c_mcu;
+pub mod oobe;
 pub mod sdmmc;
 pub mod touch;
 
-/// ARM9 裸機硬體迴圈核心（支援 D-Pad + SPI3 觸控筆 + 3D 桌面切換 + `L+↓+Select` 覆蓋選單）
+/// ARM9 裸機硬體迴圈核心（支援首次開機引導 OOBE + D-Pad + SPI3 觸控筆 + 3D 桌面 + `L+↓+Select` 覆蓋選單）
 pub unsafe fn run_arm9_boot_menu_loop(
     top_left_fb_ptr: *mut u8,
     top_right_fb_ptr: *mut u8,
     bot_fb_ptr: *mut u8,
+    first_boot: bool,
 ) -> boot_menu::BootSelection {
     let top_left_fb =
         core::slice::from_raw_parts_mut(top_left_fb_ptr, ScreenKind::Top.framebuffer_bytes());
@@ -212,19 +214,48 @@ pub unsafe fn run_arm9_boot_menu_loop(
     let mut desk = desktop::BareMetalDesktop::new();
     #[cfg(target_arch = "arm")]
     desk.detect_hardware();
+    let mut wiz = oobe::FirstBootWizard::new(desk.is_new3ds);
     let mut touch_hw = touch::Arm9CodecTouch;
     let mut touch_tracker = touch::TouchTracker::default();
+    let mut in_oobe = first_boot;
     let mut in_desktop = false;
 
-    menu.render_top_screen(top_left_fb);
-    menu.render_bottom_screen(bot_fb);
+    if in_oobe {
+        wiz.render_top_screen(top_left_fb);
+        wiz.render_bottom_screen(bot_fb);
+    } else {
+        menu.render_top_screen(top_left_fb);
+        menu.render_bottom_screen(bot_fb);
+    }
 
     loop {
         let raw_pad = core::ptr::read_volatile(mmio::HID_PAD_REG as *const u16);
         let keys = PadKeys::from_raw_reg(raw_pad);
         let touch_ev = touch_tracker.update(touch::TouchSource::sample(&mut touch_hw));
 
-        if !in_desktop {
+        if in_oobe {
+            let mut oev = wiz.handle_keys(keys);
+            if oev == oobe::OobeEvent::None {
+                if let touch::TouchEvent::Pressed(pt) = touch_ev {
+                    oev = wiz.handle_touch(pt);
+                }
+            }
+            match oev {
+                oobe::OobeEvent::None => {}
+                oobe::OobeEvent::Redraw => {
+                    wiz.render_top_screen(top_left_fb);
+                    wiz.render_bottom_screen(bot_fb);
+                }
+                oobe::OobeEvent::Completed(cfg) => {
+                    desk.theme_idx = cfg.theme_idx;
+                    desk.o3ds_ram_boost = cfg.o3ds_ram_boost;
+                    in_oobe = false;
+                    in_desktop = true;
+                    desk.render_top_stereo(top_left_fb, top_right_opt.as_deref_mut());
+                    desk.render_bottom(bot_fb);
+                }
+            }
+        } else if !in_desktop {
             let mut ev = menu.handle_input(keys);
             if ev == boot_menu::MenuEvent::None {
                 if let touch::TouchEvent::Pressed(pt) = touch_ev {

@@ -11,9 +11,10 @@ core::arch::global_asm!(include_str!("../arch_arm.s"));
 #[no_mangle]
 pub unsafe extern "C" fn kmain_arm9(argc: usize, argv: *const *const u8) -> ! {
     use os_firm::chainload::{execute_loaded_firm, load_firm_from_sd};
+    use os_firm::fatfs::Fat32Volume;
     use os_firm::font::{draw_text_bgr8, fill_rect_bgr8};
     use os_firm::sdmmc::Arm9Sdmmc;
-    use os_firm::{mmio, run_arm9_boot_menu_loop, B9sFramebuffers, ScreenKind};
+    use os_firm::{mmio, run_arm9_boot_menu_loop, B9sFramebuffers, PadKeys, ScreenKind};
 
     let (top_left, top_right, bot_ptr) = if argc >= 2 && !argv.is_null() {
         let fb_struct_ptr = *argv.add(1) as *const B9sFramebuffers;
@@ -35,11 +36,18 @@ pub unsafe extern "C" fn kmain_arm9(argc: usize, argv: *const *const u8) -> ! {
         )
     };
 
-    let chosen_mode = run_arm9_boot_menu_loop(top_left, top_right, bot_ptr);
+    let mut sd = Arm9Sdmmc::new();
+    let mut cfg_probe = [0u8; 16];
+    let has_oobe_cfg = Fat32Volume::mount(&mut sd)
+        .and_then(|vol| vol.read_file(&mut sd, "/rust3ds/oobe_done.cfg", &mut cfg_probe))
+        .is_ok();
+    let force_oobe = PadKeys::from_raw_reg(core::ptr::read_volatile(mmio::HID_PAD_REG as *const u16))
+        .is_pressed(PadKeys::SELECT);
+
+    let chosen_mode = run_arm9_boot_menu_loop(top_left, top_right, bot_ptr, !has_oobe_cfg || force_oobe);
 
     // 使用 FCRAM 暫存區 (0x2100_0000, 4 MB) 從 SD 卡讀取 /luma/native.firm 或 /boot.firm
     let firm_scratch = core::slice::from_raw_parts_mut(0x2100_0000 as *mut u8, 4 * 1024 * 1024);
-    let mut sd = Arm9Sdmmc::new();
     let paths = ["/luma/native.firm", "/astra/native.firm", "/boot.firm"];
 
     match load_firm_from_sd(&mut sd, &paths, firm_scratch) {
