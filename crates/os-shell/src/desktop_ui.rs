@@ -8,7 +8,7 @@
 //! - **下螢幕圖形化桌面 (`render_bottom_graphical_home`)**：頂部 4 顆系統快捷小程式列（設定、好友、QR 掃碼、Universal-DB 商店）+ 3x2 遊戲圖示磚與新安裝禮物盒標記。
 
 use crate::TitleEntry;
-use os_firm::font::{draw_border_bgr8, draw_text_bgr8, fill_rect_bgr8};
+use os_firm::font::{draw_text_bgr8, fill_bevel_card_bgr8, fill_rect_bgr8};
 use os_firm::ScreenKind;
 use os_net::NetworkBackend;
 
@@ -19,39 +19,43 @@ pub struct DesktopTheme {
     pub bg_dark: (u8, u8, u8),
     pub top_bar: (u8, u8, u8),
     pub card_fill: (u8, u8, u8),
+    pub card_border: (u8, u8, u8),
     pub accent_primary: (u8, u8, u8),
     pub accent_gold: (u8, u8, u8),
     pub text_main: (u8, u8, u8),
 }
 
 pub const THEME_ASTRA_TEAL: DesktopTheme = DesktopTheme {
-    name: "星夜青金",
-    bg_dark: (9, 18, 28),
-    top_bar: (14, 78, 86),
-    card_fill: (18, 34, 48),
-    accent_primary: (24, 198, 184),
-    accent_gold: (245, 194, 66),
-    text_main: (240, 248, 255),
+    name: "PS2 經典星雲",
+    bg_dark: (4, 9, 24),
+    top_bar: (10, 20, 46),
+    card_fill: (11, 24, 54),
+    card_border: (36, 66, 122),
+    accent_primary: (122, 184, 255),
+    accent_gold: (212, 230, 255),
+    text_main: (242, 246, 255),
 };
 
 pub const THEME_SAKURA_PINK: DesktopTheme = DesktopTheme {
-    name: "櫻花霧粉",
-    bg_dark: (32, 18, 28),
-    top_bar: (128, 52, 86),
-    card_fill: (52, 28, 44),
-    accent_primary: (244, 138, 178),
-    accent_gold: (255, 218, 142),
-    text_main: (255, 245, 250),
+    name: "櫻花和風",
+    bg_dark: (252, 246, 248),
+    top_bar: (255, 255, 255),
+    card_fill: (255, 255, 255),
+    card_border: (238, 214, 224),
+    accent_primary: (217, 107, 148),
+    accent_gold: (136, 68, 96),
+    text_main: (61, 36, 47),
 };
 
 pub const THEME_CLASSIC_WHITE: DesktopTheme = DesktopTheme {
-    name: "珍珠純白",
-    bg_dark: (228, 234, 242),
-    top_bar: (48, 112, 196),
-    card_fill: (248, 250, 255),
-    accent_primary: (36, 118, 218),
-    accent_gold: (228, 146, 24),
-    text_main: (28, 38, 54),
+    name: "極簡純白",
+    bg_dark: (241, 245, 249),
+    top_bar: (255, 255, 255),
+    card_fill: (255, 255, 255),
+    card_border: (203, 213, 225),
+    accent_primary: (37, 99, 235),
+    accent_gold: (15, 23, 42),
+    text_main: (30, 41, 59),
 };
 
 /// 桌面即時狀態資訊（供頂部 HUD 與 3D 橫幅讀取）
@@ -103,13 +107,14 @@ fn render_single_eye_top(
 
     // 1. 頂部 HUD 狀態列 (零視差平面 y: 0..24，確保眼睛聚焦舒適)
     fill_rect_bgr8(fb, ScreenKind::Top, 0, 0, 400, 24, theme.top_bar);
+    fill_rect_bgr8(fb, ScreenKind::Top, 0, 23, 400, 1, theme.card_border);
     let net_label = match hud.active_backend {
-        NetworkBackend::Pretendo => "NET:PRETENDO[S2]",
-        NetworkBackend::Brewtendo => "NET:BREWTENDO[S3]",
-        NetworkBackend::Custom => "NET:CUSTOM",
-        NetworkBackend::StockOffline => "NET:OFFLINE[S1]",
+        NetworkBackend::Pretendo => "PRETENDO [S2]",
+        NetworkBackend::Brewtendo => "BREWTENDO [S3]",
+        NetworkBackend::Custom => "CUSTOM SERVER",
+        NetworkBackend::StockOffline => "OFFLINE [S1]",
     };
-    draw_text_bgr8(fb, ScreenKind::Top, 8, 6, net_label, (255, 255, 255));
+    draw_text_bgr8(fb, ScreenKind::Top, 10, 6, net_label, theme.accent_primary);
 
     let clk_badge = if hud.n3ds_804mhz_enabled {
         "804MHZ+L2"
@@ -117,60 +122,70 @@ fn render_single_eye_top(
         "268MHZ"
     };
     draw_text_bgr8(fb, ScreenKind::Top, 168, 6, clk_badge, theme.accent_gold);
-    draw_text_bgr8(fb, ScreenKind::Top, 264, 6, hud.clock_hhmm, (255, 255, 255));
+    draw_text_bgr8(fb, ScreenKind::Top, 264, 6, hud.clock_hhmm, theme.text_main);
 
-    // 電量圖示框 (x: 348..390)
-    draw_border_bgr8(fb, ScreenKind::Top, 348, 6, 38, 12, (255, 255, 255));
-    let fill_w = ((hud.battery_percent.min(100) as usize) * 34) / 100;
+    // 電量膠囊框 (x: 348..386)
+    fill_bevel_card_bgr8(
+        fb,
+        ScreenKind::Top,
+        348,
+        6,
+        38,
+        12,
+        theme.card_fill,
+        theme.card_border,
+    );
+    let fill_w = ((hud.battery_percent.min(100) as usize) * 32) / 100;
     let bat_rgb = if hud.battery_percent > 25 {
-        (80, 235, 138)
+        theme.accent_primary
     } else {
-        (245, 92, 92)
+        (235, 92, 92)
     };
-    fill_rect_bgr8(fb, ScreenKind::Top, 350, 8, fill_w, 8, bat_rgb);
+    fill_rect_bgr8(fb, ScreenKind::Top, 351, 9, fill_w, 6, bat_rgb);
 
-    // 2. 遠景星點裝飾（微視差）
-    let star_shift = eye_dx / 2;
-    for &(sx, sy) in &[(42isize, 46usize), (118, 62), (298, 52), (356, 88), (64, 188), (338, 194)] {
-        let px = (sx + star_shift).clamp(2, 395) as usize;
-        fill_rect_bgr8(fb, ScreenKind::Top, px, sy, 2, 2, theme.accent_gold);
+    // 2. 遠景 PS2 星點水晶（微視差）
+    let star_shift = -(eye_dx / 2);
+    for &(sx, sy) in &[(42isize, 46usize), (118, 62), (298, 52), (356, 88), (64, 198), (338, 202)] {
+        let px = (sx + star_shift).clamp(2, 394) as usize;
+        fill_rect_bgr8(fb, ScreenKind::Top, px, sy, 3, 3, theme.card_border);
+        fill_rect_bgr8(fb, ScreenKind::Top, px + 1, sy + 1, 1, 1, theme.accent_primary);
     }
 
-    // 3. 中央懸浮 3D 遊戲橫幅卡片（立體出屏視差層）
+    // 3. 中央懸浮 3D 圓角切角遊戲橫幅卡片
     let card_x = (44isize + eye_dx).clamp(8, 80) as usize;
-    fill_rect_bgr8(fb, ScreenKind::Top, card_x, 54, 312, 138, theme.card_fill);
-    draw_border_bgr8(
+    fill_bevel_card_bgr8(
         fb,
         ScreenKind::Top,
         card_x,
-        54,
+        52,
         312,
-        138,
-        theme.accent_primary,
+        140,
+        theme.card_fill,
+        theme.card_border,
     );
     fill_rect_bgr8(
         fb,
         ScreenKind::Top,
-        card_x,
-        54,
-        8,
-        138,
-        theme.accent_gold,
+        card_x + 12,
+        68,
+        3,
+        108,
+        theme.accent_primary,
     );
 
     draw_text_bgr8(
         fb,
         ScreenKind::Top,
-        card_x + 22,
-        72,
+        card_x + 26,
+        70,
         focused.display_name_zh,
         theme.text_main,
     );
     draw_text_bgr8(
         fb,
         ScreenKind::Top,
-        card_x + 22,
-        102,
+        card_x + 26,
+        100,
         focused.product_code,
         theme.accent_primary,
     );
@@ -183,22 +198,22 @@ fn render_single_eye_top(
     draw_text_bgr8(
         fb,
         ScreenKind::Top,
-        card_x + 22,
-        130,
+        card_x + 26,
+        128,
         mode_tag,
         theme.accent_gold,
     );
     draw_text_bgr8(
         fb,
         ScreenKind::Top,
-        card_x + 22,
-        160,
-        "[A] LAUNCH   [L+DOWN+SEL] ASTRAMENU",
+        card_x + 26,
+        158,
+        "[A] 開機啟動   [L+DOWN+SEL] 選單",
         theme.text_main,
     );
 }
 
-/// 繪製下螢幕 (`320x240 BGR8`) 圖形化快捷系統工具列 + 3x2 軟體圖示網格
+/// 繪製下螢幕 (`320x240 BGR8`) 圖形化快捷系統工具列 + 3x2 圓角切角軟體圖示網格
 pub fn render_bottom_graphical_home(
     bot_fb: &mut [u8],
     theme: &DesktopTheme,
@@ -207,62 +222,61 @@ pub fn render_bottom_graphical_home(
 ) {
     fill_rect_bgr8(bot_fb, ScreenKind::Bottom, 0, 0, 320, 240, theme.bg_dark);
 
-    // 頂部 4 顆快捷 Applet 圖示列 (主題設定 / 好友 PNID / QR 掃碼 / Universal-DB 商店)
+    // 頂部 4 顆快捷 Applet 圖示列
     let dock_labels = ["THEME", "FRIENDS", "QR CAM", "STORE"];
     for (i, label) in dock_labels.iter().enumerate() {
         let dx = 8 + i * 78;
-        fill_rect_bgr8(bot_fb, ScreenKind::Bottom, dx, 6, 70, 26, theme.top_bar);
-        draw_border_bgr8(
+        fill_bevel_card_bgr8(
             bot_fb,
             ScreenKind::Bottom,
             dx,
             6,
             70,
-            26,
-            theme.accent_primary,
+            24,
+            theme.top_bar,
+            theme.card_border,
         );
-        draw_text_bgr8(bot_fb, ScreenKind::Bottom, dx + 10, 13, label, (255, 255, 255));
+        draw_text_bgr8(bot_fb, ScreenKind::Bottom, dx + 10, 12, label, theme.text_main);
     }
 
-    // 3x2 遊戲圖示網格 (y: 44..204)
+    // 3x2 圓角切角遊戲圖示網格 (y: 44..204)
     for (idx, item) in titles.iter().take(6).enumerate() {
         let col = idx % 3;
         let row = idx / 3;
         let ix = 10 + col * 102;
-        let iy = 44 + row * 80;
+        let iy = 42 + row * 80;
         let is_sel = idx == selected_idx;
 
-        fill_rect_bgr8(bot_fb, ScreenKind::Bottom, ix, iy, 96, 70, theme.card_fill);
-        let border_c = if is_sel {
-            theme.accent_gold
-        } else {
-            theme.accent_primary
-        };
-        draw_border_bgr8(bot_fb, ScreenKind::Bottom, ix, iy, 96, 70, border_c);
-        if is_sel {
-            draw_border_bgr8(bot_fb, ScreenKind::Bottom, ix + 1, iy + 1, 94, 68, border_c);
-        }
+        fill_bevel_card_bgr8(
+            bot_fb,
+            ScreenKind::Bottom,
+            ix,
+            iy,
+            96,
+            70,
+            if is_sel { theme.top_bar } else { theme.card_fill },
+            if is_sel { theme.accent_primary } else { theme.card_border },
+        );
 
-        // 卡帶或 SD 標記色條
         let badge_c = match item.media {
-            crate::MediaType::GameCard => theme.accent_gold,
-            crate::MediaType::Nand => (235, 128, 172),
-            crate::MediaType::SdCard => theme.accent_primary,
+            crate::MediaType::GameCard => theme.accent_primary,
+            crate::MediaType::Nand => (217, 107, 148),
+            crate::MediaType::SdCard => theme.card_border,
         };
-        fill_rect_bgr8(bot_fb, ScreenKind::Bottom, ix + 4, iy + 4, 88, 14, badge_c);
+        fill_rect_bgr8(bot_fb, ScreenKind::Bottom, ix + 8, iy + 8, 80, 14, badge_c);
         draw_text_bgr8(
             bot_fb,
             ScreenKind::Bottom,
-            ix + 8,
-            iy + 6,
+            ix + 12,
+            iy + 10,
             item.product_code,
-            (10, 16, 24),
+            (255, 255, 255),
         );
         draw_text_bgr8(
             bot_fb,
             ScreenKind::Bottom,
-            ix + 8,
-            iy + 32,
+            ix + 10,
+            iy + 36,
             item.display_name_zh,
             theme.text_main,
         );
@@ -270,12 +284,13 @@ pub fn render_bottom_graphical_home(
 
     // 底部操作列
     fill_rect_bgr8(bot_fb, ScreenKind::Bottom, 0, 212, 320, 28, theme.top_bar);
+    fill_rect_bgr8(bot_fb, ScreenKind::Bottom, 0, 212, 320, 1, theme.card_border);
     draw_text_bgr8(
         bot_fb,
         ScreenKind::Bottom,
         24,
         220,
         "TAP ICON OR PRESS [A] TO START",
-        (255, 255, 255),
+        theme.text_main,
     );
 }

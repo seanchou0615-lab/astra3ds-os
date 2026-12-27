@@ -87,6 +87,37 @@ pub fn draw_border_bgr8(
     fill_rect_bgr8(fb, screen, x + w - 1, y, 1, h, rgb);
 }
 
+/// 繪製 PS2 / 極簡圓潤切角卡片（2px 斜切圓角 + 柔和細框 + 頂部微光澤線，徹底告別生硬方框感）
+pub fn fill_bevel_card_bgr8(
+    fb: &mut [u8],
+    screen: ScreenKind,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    fill: (u8, u8, u8),
+    border: (u8, u8, u8),
+) {
+    if w < 6 || h < 6 {
+        fill_rect_bgr8(fb, screen, x, y, w, h, fill);
+        return;
+    }
+    // 圓潤切角底色（上下縮排 2px 與 1px 形成自然 2px 圓角）
+    fill_rect_bgr8(fb, screen, x + 2, y, w - 4, 1, border);
+    fill_rect_bgr8(fb, screen, x + 1, y + 1, w - 2, 1, fill);
+    fill_rect_bgr8(fb, screen, x, y + 2, w, h - 4, fill);
+    fill_rect_bgr8(fb, screen, x + 1, y + h - 2, w - 2, 1, fill);
+    fill_rect_bgr8(fb, screen, x + 2, y + h - 1, w - 4, 1, border);
+
+    // 左右側邊與四個斜角像素點綴
+    fill_rect_bgr8(fb, screen, x, y + 2, 1, h - 4, border);
+    fill_rect_bgr8(fb, screen, x + w - 1, y + 2, 1, h - 4, border);
+    put_pixel_bgr8(fb, screen, x + 1, y + 1, border);
+    put_pixel_bgr8(fb, screen, x + w - 2, y + 1, border);
+    put_pixel_bgr8(fb, screen, x + 1, y + h - 2, border);
+    put_pixel_bgr8(fb, screen, x + w - 2, y + h - 2, border);
+}
+
 /// 精簡內嵌 8x8 ASCII 點陣字庫 (`0x20..=0x5F` 大寫英數與常用符號，小寫自動支援或映射清晰字圖)
 /// 每字 8 rows，MSB (`0x80`) 為最左側像素。
 const fn ascii_glyph_8x8(ch: u8) -> [u8; 8] {
@@ -149,7 +180,7 @@ const fn ascii_glyph_8x8(ch: u8) -> [u8; 8] {
     }
 }
 
-/// 內嵌 12x12 繁體中文與注音關鍵系統字模（讓裸機 `.firm` 與觸控鍵盤不需外部檔案即可顯示核心中文）
+/// 內嵌 12x12 繁體中文與注音關鍵系統字模（讓裸機 `.firm` 開機選單、OOBE 與觸控鍵盤零缺字清晰顯示）
 /// 每列使用高 12 bits (`0x800` 為最左像素)。
 pub const fn cjk_glyph_12x12(ch: char) -> Option<[u16; 12]> {
     match ch {
@@ -191,6 +222,39 @@ pub const fn cjk_glyph_12x12(ch: char) -> Option<[u16; 12]> {
         ]),
         '雙' => Some([
             0x490, 0xFFE, 0x554, 0xFFE, 0x554, 0xFFE, 0x000, 0x3FC, 0x108, 0x0D0, 0x33C, 0xC03,
+        ]),
+        '桌' => Some([
+            0x040, 0x07E, 0x040, 0x3FC, 0x204, 0x3FC, 0x204, 0x3FC, 0x040, 0xFFF, 0x150, 0x64C,
+        ]),
+        '面' => Some([
+            0xFFE, 0x040, 0x7FE, 0x492, 0x492, 0x4FA, 0x492, 0x4FA, 0x492, 0x7FE, 0x402, 0x000,
+        ]),
+        '與' => Some([
+            0x3DC, 0x254, 0x3D4, 0x244, 0x3DC, 0x204, 0xFFF, 0x000, 0x110, 0x208, 0x404, 0x000,
+        ]),
+        '選' => Some([
+            0x5BC, 0x2A4, 0x1BC, 0x400, 0xE7E, 0x224, 0x2FE, 0x224, 0x252, 0x501, 0x8FF, 0x000,
+        ]),
+        '單' => Some([
+            0x79E, 0x492, 0x79E, 0x040, 0x7FE, 0x442, 0x7FE, 0x442, 0x7FE, 0x040, 0xFFF, 0x040,
+        ]),
+        '首' => Some([
+            0x210, 0x120, 0xFFE, 0x040, 0x3FC, 0x204, 0x3FC, 0x204, 0x3FC, 0x204, 0x3FC, 0x000,
+        ]),
+        '次' => Some([
+            0x440, 0x27E, 0x082, 0x094, 0x190, 0x2A0, 0x4A0, 0x050, 0x088, 0x104, 0x603, 0x000,
+        ]),
+        '引' => Some([
+            0xF04, 0x104, 0x104, 0xF04, 0x804, 0x804, 0xF04, 0x104, 0x104, 0x504, 0x204, 0x000,
+        ]),
+        '導' => Some([
+            0x120, 0xFFE, 0x3FC, 0x204, 0x3FC, 0x204, 0x7FE, 0x008, 0xFFE, 0x108, 0x098, 0x010,
+        ]),
+        '設' => Some([
+            0x43C, 0x224, 0xF24, 0x046, 0xE00, 0x07C, 0xE44, 0x228, 0xEB0, 0xA28, 0xEC6, 0x000,
+        ]),
+        '定' => Some([
+            0x040, 0x7FE, 0x402, 0x3FC, 0x040, 0x040, 0x27C, 0x240, 0x340, 0x4C0, 0x83F, 0x000,
         ]),
         // 常用注音鍵帽字模
         'ㄅ' => Some([

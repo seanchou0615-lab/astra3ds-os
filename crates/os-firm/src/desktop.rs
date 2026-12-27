@@ -6,7 +6,7 @@
 //! - **遊戲/系統中 `L + ↓ + Select` 覆蓋選單**：804MHz+L2 超頻標記、夜間護眼濾鏡、私服策略切換、佈景主題切換、一鍵鏈式進入 Horizon
 
 use crate::boot_menu::BootSelection;
-use crate::font::{draw_border_bgr8, draw_text_bgr8, fill_rect_bgr8};
+use crate::font::{draw_text_bgr8, fill_bevel_card_bgr8, fill_rect_bgr8};
 use crate::touch::{TouchPoint, TouchRect};
 use crate::{PadKeys, ScreenKind};
 
@@ -16,6 +16,7 @@ pub struct BareTheme {
     pub bg_dark: (u8, u8, u8),
     pub top_bar: (u8, u8, u8),
     pub card_fill: (u8, u8, u8),
+    pub card_border: (u8, u8, u8),
     pub accent_primary: (u8, u8, u8),
     pub accent_gold: (u8, u8, u8),
     pub text_main: (u8, u8, u8),
@@ -25,29 +26,32 @@ pub const THEMES: [BareTheme; 3] = [
     BareTheme {
         name: "PS2 NEBULA",
         bg_dark: (4, 9, 24),
-        top_bar: (10, 20, 48),
-        card_fill: (12, 24, 56),
+        top_bar: (10, 20, 46),
+        card_fill: (11, 24, 54),
+        card_border: (36, 66, 122),
         accent_primary: (122, 184, 255),
-        accent_gold: (210, 228, 255),
+        accent_gold: (212, 230, 255),
         text_main: (242, 246, 255),
     },
     BareTheme {
         name: "MINIMAL WHITE",
-        bg_dark: (242, 245, 250),
+        bg_dark: (241, 245, 249),
         top_bar: (255, 255, 255),
         card_fill: (255, 255, 255),
-        accent_primary: (59, 130, 246),
-        accent_gold: (30, 41, 59),
-        text_main: (24, 32, 48),
+        card_border: (203, 213, 225),
+        accent_primary: (37, 99, 235),
+        accent_gold: (15, 23, 42),
+        text_main: (30, 41, 59),
     },
     BareTheme {
         name: "MINIMAL SLATE",
-        bg_dark: (24, 26, 32),
-        top_bar: (34, 38, 46),
-        card_fill: (36, 40, 48),
-        accent_primary: (165, 180, 252),
+        bg_dark: (20, 23, 29),
+        top_bar: (28, 32, 40),
+        card_fill: (32, 36, 46),
+        card_border: (62, 70, 86),
+        accent_primary: (148, 178, 248),
         accent_gold: (226, 232, 240),
-        text_main: (240, 244, 248),
+        text_main: (241, 245, 249),
     },
 ];
 
@@ -311,14 +315,40 @@ impl BareMetalDesktop {
     fn render_top_eye(&self, fb: &mut [u8], dx: isize) {
         let t = self.theme();
         fill_rect_bgr8(fb, ScreenKind::Top, 0, 0, 400, 240, self.tint(t.bg_dark));
-        fill_rect_bgr8(fb, ScreenKind::Top, 0, 0, 400, 28, self.tint(t.top_bar));
-        fill_rect_bgr8(fb, ScreenKind::Top, 0, 27, 400, 2, self.tint(t.accent_gold));
+
+        // 遠景 PS2 經典七星水晶光團（隨裸眼 3D 滑桿產生反向背景深邃視差）
+        let orb_dx = -(dx / 2);
+        for &(ox, oy) in &[
+            (52isize, 44usize),
+            (132, 38),
+            (272, 42),
+            (348, 52),
+            (24, 128),
+            (374, 136),
+            (200, 214),
+        ] {
+            let px = (ox + orb_dx).clamp(4, 392) as usize;
+            fill_rect_bgr8(fb, ScreenKind::Top, px, oy, 4, 4, self.tint(t.card_border));
+            fill_rect_bgr8(
+                fb,
+                ScreenKind::Top,
+                px + 1,
+                oy + 1,
+                2,
+                2,
+                self.tint(t.accent_primary),
+            );
+        }
+
+        // 極簡頂部狀態列 + 1px 柔和細線
+        fill_rect_bgr8(fb, ScreenKind::Top, 0, 0, 400, 26, self.tint(t.top_bar));
+        fill_rect_bgr8(fb, ScreenKind::Top, 0, 25, 400, 1, self.tint(t.card_border));
 
         draw_text_bgr8(
             fb,
             ScreenKind::Top,
-            10,
-            10,
+            12,
+            8,
             "ASTRA3DS 2.0",
             self.tint(t.accent_gold),
         );
@@ -326,7 +356,7 @@ impl BareMetalDesktop {
             fb,
             ScreenKind::Top,
             148,
-            10,
+            8,
             if self.is_new3ds {
                 if self.n3ds_overclock {
                     "N3DS 804M"
@@ -334,7 +364,7 @@ impl BareMetalDesktop {
                     "N3DS 268M"
                 }
             } else if self.o3ds_ram_boost {
-                "O3DS 96M!"
+                "O3DS 96M"
             } else {
                 "O3DS 64M"
             },
@@ -343,62 +373,104 @@ impl BareMetalDesktop {
         draw_text_bgr8(
             fb,
             ScreenKind::Top,
-            268,
-            10,
+            264,
+            8,
             if self.slider_3d > 0 { "3D:ON" } else { "3D:2D" },
             self.tint(t.accent_primary),
         );
-
-        let card_x = (36isize + dx).clamp(8, 72) as usize;
+        // 極簡電量膠囊圖示
+        fill_bevel_card_bgr8(
+            fb,
+            ScreenKind::Top,
+            354,
+            7,
+            32,
+            12,
+            self.tint(t.card_fill),
+            self.tint(t.card_border),
+        );
         fill_rect_bgr8(
             fb,
             ScreenKind::Top,
-            card_x,
-            52,
-            328,
-            142,
-            self.tint(t.card_fill),
+            357,
+            10,
+            24,
+            6,
+            self.tint(t.accent_primary),
         );
-        draw_border_bgr8(
+
+        // 中央懸浮展示圓角切角卡片 + 立體圖示徽章
+        let card_x = (36isize + dx).clamp(8, 72) as usize;
+        fill_bevel_card_bgr8(
             fb,
             ScreenKind::Top,
             card_x,
-            52,
+            50,
             328,
-            142,
+            146,
+            self.tint(t.card_fill),
+            self.tint(t.card_border),
+        );
+        // 左側立體圓潤方塊大徽章
+        fill_bevel_card_bgr8(
+            fb,
+            ScreenKind::Top,
+            card_x + 16,
+            68,
+            48,
+            48,
+            self.tint(t.top_bar),
             self.tint(t.accent_primary),
         );
         let (title, sub) = TILES[self.selected_tile];
         draw_text_bgr8(
             fb,
             ScreenKind::Top,
-            card_x + 18,
-            72,
+            card_x + 32,
+            87,
+            &title[..2],
+            self.tint(t.accent_gold),
+        );
+
+        draw_text_bgr8(
+            fb,
+            ScreenKind::Top,
+            card_x + 78,
+            70,
             title,
             self.tint(t.accent_gold),
         );
         draw_text_bgr8(
             fb,
             ScreenKind::Top,
-            card_x + 18,
-            98,
+            card_x + 78,
+            94,
             sub,
             self.tint(t.text_main),
+        );
+        fill_rect_bgr8(
+            fb,
+            ScreenKind::Top,
+            card_x + 16,
+            128,
+            296,
+            1,
+            self.tint(t.card_border),
         );
         draw_text_bgr8(
             fb,
             ScreenKind::Top,
             card_x + 18,
-            126,
-            "IME: BIG5 13K ZHUYIN+PINYIN",
+            140,
+            "IME: BIG5 13K ZHUYIN + PINYIN",
             self.tint(t.accent_primary),
         );
         draw_text_bgr8(
             fb,
             ScreenKind::Top,
             card_x + 18,
-            152,
-            "[A] LAUNCH   [L+DN+SEL] OVERLAY",
+            164,
+            "[A] 開機啟動   [L+DN+SEL] 快捷選單",
             self.tint(t.text_main),
         );
     }
@@ -411,21 +483,21 @@ impl BareMetalDesktop {
         let bar_labels = ["BOOT", "3D", "MENU", "THEME"];
         for (i, lbl) in bar_labels.iter().enumerate() {
             let bx = 10 + i * 76;
-            fill_rect_bgr8(bot_fb, ScreenKind::Bottom, bx, 6, 70, 22, self.tint(t.top_bar));
-            draw_border_bgr8(
+            fill_bevel_card_bgr8(
                 bot_fb,
                 ScreenKind::Bottom,
                 bx,
                 6,
                 70,
                 22,
-                self.tint(t.accent_primary),
+                self.tint(t.top_bar),
+                self.tint(t.card_border),
             );
             draw_text_bgr8(
                 bot_fb,
                 ScreenKind::Bottom,
-                bx + 12,
-                13,
+                bx + 14,
+                12,
                 lbl,
                 self.tint(t.text_main),
             );
@@ -435,42 +507,55 @@ impl BareMetalDesktop {
             let col = idx % 3;
             let row = idx / 3;
             let tx = 12 + col * 100;
-            let ty = 44 + row * 82;
+            let ty = 42 + row * 82;
             let sel = idx == self.selected_tile;
-            fill_rect_bgr8(
+            fill_bevel_card_bgr8(
                 bot_fb,
                 ScreenKind::Bottom,
                 tx,
                 ty,
                 94,
                 72,
-                self.tint(t.card_fill),
+                self.tint(if sel { t.top_bar } else { t.card_fill }),
+                self.tint(if sel { t.accent_primary } else { t.card_border }),
             );
-            draw_border_bgr8(
+            // 每個圖示磚上方精緻小圖標方塊
+            fill_bevel_card_bgr8(
                 bot_fb,
                 ScreenKind::Bottom,
-                tx,
-                ty,
-                94,
-                72,
-                self.tint(if sel { t.accent_gold } else { t.accent_primary }),
+                tx + 33,
+                ty + 10,
+                28,
+                24,
+                self.tint(t.bg_dark),
+                self.tint(if sel { t.accent_primary } else { t.card_border }),
             );
             draw_text_bgr8(
                 bot_fb,
                 ScreenKind::Bottom,
-                tx + 8,
-                ty + 30,
+                tx + 39,
+                ty + 17,
+                &title[..2],
+                self.tint(t.accent_primary),
+            );
+            draw_text_bgr8(
+                bot_fb,
+                ScreenKind::Bottom,
+                tx + 7,
+                ty + 46,
                 title,
                 self.tint(if sel { t.accent_gold } else { t.text_main }),
             );
         }
 
+        fill_rect_bgr8(bot_fb, ScreenKind::Bottom, 0, 212, 320, 28, self.tint(t.top_bar));
+        fill_rect_bgr8(bot_fb, ScreenKind::Bottom, 0, 212, 320, 1, self.tint(t.card_border));
         draw_text_bgr8(
             bot_fb,
             ScreenKind::Bottom,
-            12,
-            218,
-            "[TOUCH/DPAD] SELECT  [R] THEME",
+            14,
+            220,
+            "[TOUCH/DPAD] 選擇   [R] 切換風格",
             self.tint(t.text_main),
         );
 
@@ -479,22 +564,32 @@ impl BareMetalDesktop {
         }
     }
 
-    /// 單獨重繪下螢幕 `L + ↓ + Select` 系統覆蓋選單面板（游標移動時僅更新 280x196 區域）
+    /// 單獨重繪下螢幕 `L + ↓ + Select` 系統覆蓋選單面板（PS2 深鈷圓角切角質感，游標移動時僅更新 280x196 區域）
     pub fn render_overlay_panel(&self, bot_fb: &mut [u8]) {
         if !self.overlay_open {
             return;
         }
         let t = self.theme();
-        fill_rect_bgr8(bot_fb, ScreenKind::Bottom, 20, 22, 280, 196, (10, 18, 28));
-        draw_border_bgr8(bot_fb, ScreenKind::Bottom, 20, 22, 280, 196, (245, 194, 66));
+        fill_bevel_card_bgr8(
+            bot_fb,
+            ScreenKind::Bottom,
+            20,
+            20,
+            280,
+            200,
+            (8, 16, 36),
+            (72, 118, 194),
+        );
         draw_text_bgr8(
             bot_fb,
             ScreenKind::Bottom,
-            32,
+            34,
             30,
-            "ASTRA OVERLAY [L+DN+SEL]",
-            (245, 194, 66),
+            "ASTRA 星雙快捷選單 [L+DN+SEL]",
+            (212, 230, 255),
         );
+        fill_rect_bgr8(bot_fb, ScreenKind::Bottom, 30, 45, 260, 1, (36, 64, 116));
+
         let items = [
             if self.is_new3ds {
                 if self.n3ds_overclock {
@@ -522,27 +617,29 @@ impl BareMetalDesktop {
             "BACK TO BOOT MENU",
         ];
         for (idx, lbl) in items.iter().enumerate() {
-            let ry = 50 + idx * 24;
+            let ry = 52 + idx * 24;
             let active = idx == self.overlay_cursor;
-            fill_rect_bgr8(
+            fill_rect_bgr8(bot_fb, ScreenKind::Bottom, 28, ry, 264, 20, (8, 16, 36));
+            fill_bevel_card_bgr8(
                 bot_fb,
                 ScreenKind::Bottom,
-                26,
+                28,
                 ry,
-                268,
+                264,
                 20,
-                if active { (20, 132, 128) } else { (18, 32, 46) },
+                if active { (24, 52, 108) } else { (13, 26, 54) },
+                if active { (122, 184, 255) } else { (30, 52, 92) },
             );
             draw_text_bgr8(
                 bot_fb,
                 ScreenKind::Bottom,
-                34,
-                ry + 6,
+                38,
+                ry + 5,
                 lbl,
                 if active {
-                    (255, 255, 255)
+                    (248, 252, 255)
                 } else {
-                    (180, 210, 220)
+                    (168, 192, 224)
                 },
             );
         }

@@ -8,7 +8,7 @@
 
 use crate::boot_menu::BootSelection;
 use crate::desktop::THEMES;
-use crate::font::{draw_border_bgr8, draw_text_bgr8, fill_rect_bgr8};
+use crate::font::{draw_text_bgr8, fill_bevel_card_bgr8, fill_rect_bgr8};
 use crate::touch::{TouchPoint, TouchRect};
 use crate::{PadKeys, ScreenKind};
 
@@ -159,54 +159,69 @@ impl FirstBootWizard {
         let t = &THEMES[self.config.theme_idx % THEMES.len()];
         fill_rect_bgr8(top_fb, ScreenKind::Top, 0, 0, 400, 240, t.bg_dark);
         fill_rect_bgr8(top_fb, ScreenKind::Top, 0, 0, 400, 32, t.top_bar);
+        fill_rect_bgr8(top_fb, ScreenKind::Top, 0, 31, 400, 1, t.card_border);
         draw_text_bgr8(
             top_fb,
             ScreenKind::Top,
             16,
-            11,
-            "ASTRA3DS 首次開機引導 SETUP",
+            10,
+            "ASTRA3DS 首次開機引導與設定",
             t.accent_gold,
         );
 
-        draw_border_bgr8(top_fb, ScreenKind::Top, 24, 48, 352, 160, t.accent_primary);
+        fill_bevel_card_bgr8(
+            top_fb,
+            ScreenKind::Top,
+            24,
+            48,
+            352,
+            160,
+            t.card_fill,
+            t.card_border,
+        );
         let (title, desc1, desc2) = match self.step {
             0 => (
-                "STEP 1/4 : 機種與記憶體最佳化",
+                "STEP 1/4 : 開機機種與 RAM 設定",
                 if self.is_new3ds {
                     "DETECTED: NEW 3DS (256MB)"
                 } else {
                     "DETECTED: OLD 3DS (128MB)"
                 },
-                "O3DS MODE3 可釋放至 96MB 給遊戲",
+                "O3DS MODE3 -> 96MB FREE RAM",
             ),
             1 => (
-                "STEP 2/4 : 預設中文輸入法",
-                "支援大千 41 鍵注音與 QWERTY 拼音",
-                "內建 BIG5 13,059 萬字詞庫",
+                "STEP 2/4 : 中文輸入選單設定",
+                "ZHUYIN 41-KEY + QWERTY PINYIN",
+                "BIG5 13,059 中文詞庫 UTF-16LE",
             ),
             2 => (
                 "STEP 3/4 : 雙私服連線設定",
-                "PRETENDO (對戰) + BREWTENDO (ESHOP)",
-                "ACT 帳號槽自動隔離不互撞",
+                "PRETENDO [S2] + BREWTENDO [S3]",
+                "ACT ACCOUNT SLOT AUTO-ISOLATION",
             ),
             _ => (
-                "STEP 4/4 : 選擇系統風格",
-                "PS2 經典星雲 / 極簡純白 / 極簡霧灰",
-                "完成後隨時可按 R 或進選單切換",
+                "STEP 4/4 : 星雙桌面與選單設定",
+                "PS2 NEBULA / MINIMAL WHITE / SLATE",
+                "PRESS [R] ANYTIME TO SWITCH",
             ),
         };
         draw_text_bgr8(top_fb, ScreenKind::Top, 40, 72, title, t.accent_gold);
-        draw_text_bgr8(top_fb, ScreenKind::Top, 40, 110, desc1, t.text_main);
-        draw_text_bgr8(top_fb, ScreenKind::Top, 40, 138, desc2, t.accent_primary);
+        draw_text_bgr8(top_fb, ScreenKind::Top, 40, 108, desc1, t.text_main);
+        draw_text_bgr8(top_fb, ScreenKind::Top, 40, 136, desc2, t.accent_primary);
 
-        // Step progress dots
+        // Step progress pills
         for s in 0..4 {
-            let color = if s <= self.step {
-                t.accent_primary
-            } else {
-                t.card_fill
-            };
-            fill_rect_bgr8(top_fb, ScreenKind::Top, 160 + s * 22, 184, 14, 6, color);
+            let active = s <= self.step;
+            fill_bevel_card_bgr8(
+                top_fb,
+                ScreenKind::Top,
+                148 + s * 28,
+                182,
+                20,
+                8,
+                if active { t.accent_primary } else { t.bg_dark },
+                if active { t.accent_primary } else { t.card_border },
+            );
         }
     }
 
@@ -214,47 +229,48 @@ impl FirstBootWizard {
         let t = &THEMES[self.config.theme_idx % THEMES.len()];
         fill_rect_bgr8(bot_fb, ScreenKind::Bottom, 0, 0, 320, 240, t.bg_dark);
         fill_rect_bgr8(bot_fb, ScreenKind::Bottom, 0, 0, 320, 28, t.top_bar);
+        fill_rect_bgr8(bot_fb, ScreenKind::Bottom, 0, 27, 320, 1, t.card_border);
         draw_text_bgr8(
             bot_fb,
             ScreenKind::Bottom,
             14,
-            9,
-            "請選擇設定項目 (觸控或按 A)",
+            8,
+            "首次開機選單設定 [TOUCH / A]",
             t.accent_gold,
         );
 
         let labels: [&str; 4] = match self.step {
             0 => [
-                "O3DS MODE3 96MB 釋放 (推薦)",
-                "原廠標準 64MB 模式",
+                "O3DS MODE3 96MB RAM [DEFAULT]",
+                "STOCK 64MB RAM MODE",
                 "",
                 "",
             ],
             1 => [
-                "繁體中文 — 大千注音 (預設)",
-                "繁體中文 — QWERTY 拼音",
-                "簡體中文 — QWERTY 拼音",
+                "中文注音 (ZHUYIN TRADITIONAL)",
+                "中文拼音 (PINYIN TRADITIONAL)",
+                "中文拼音 (PINYIN SIMPLIFIED)",
                 "",
             ],
             2 => [
-                "雙私服智慧分流 (PRETENDO+BREW)",
-                "僅使用 PRETENDO (SLOT 2)",
-                "僅使用 BREWTENDO (SLOT 3)",
-                "離線原廠相容 (SLOT 1)",
+                "雙私服 PRETENDO + BREWTENDO",
+                "私服 PRETENDO ONLY (SLOT 2)",
+                "私服 BREWTENDO ESHOP (SLOT 3)",
+                "STOCK OFFLINE (SLOT 1)",
             ],
             _ => [
-                "PS2 經典星雲 (COBALT NEBULA)",
-                "極簡純白 (MINIMAL WHITE)",
-                "極簡霧灰 (MINIMAL SLATE)",
+                "PS2 NEBULA (星雙深鈷)",
+                "MINIMAL WHITE (純白桌面)",
+                "MINIMAL SLATE (霧灰桌面)",
                 "",
             ],
         };
 
         let count = self.option_count();
         for idx in 0..count {
-            let ry = 56 + idx * 34;
+            let ry = 54 + idx * 34;
             let sel = idx == self.cursor;
-            fill_rect_bgr8(
+            fill_bevel_card_bgr8(
                 bot_fb,
                 ScreenKind::Bottom,
                 16,
@@ -262,20 +278,15 @@ impl FirstBootWizard {
                 288,
                 28,
                 if sel { t.top_bar } else { t.card_fill },
+                if sel { t.accent_primary } else { t.card_border },
             );
-            draw_border_bgr8(
-                bot_fb,
-                ScreenKind::Bottom,
-                16,
-                ry,
-                288,
-                28,
-                if sel { t.accent_primary } else { t.top_bar },
-            );
+            if sel {
+                fill_rect_bgr8(bot_fb, ScreenKind::Bottom, 23, ry + 7, 3, 14, t.accent_primary);
+            }
             draw_text_bgr8(
                 bot_fb,
                 ScreenKind::Bottom,
-                28,
+                32,
                 ry + 8,
                 labels[idx],
                 if sel { t.accent_gold } else { t.text_main },
@@ -283,15 +294,24 @@ impl FirstBootWizard {
         }
 
         if self.step > 0 {
-            draw_border_bgr8(bot_fb, ScreenKind::Bottom, 16, 206, 90, 24, t.accent_primary);
-            draw_text_bgr8(bot_fb, ScreenKind::Bottom, 28, 213, "[B] 上一步", t.text_main);
+            fill_bevel_card_bgr8(
+                bot_fb,
+                ScreenKind::Bottom,
+                16,
+                206,
+                92,
+                24,
+                t.card_fill,
+                t.card_border,
+            );
+            draw_text_bgr8(bot_fb, ScreenKind::Bottom, 28, 213, "[B] BACK", t.text_main);
         }
         draw_text_bgr8(
             bot_fb,
             ScreenKind::Bottom,
-            156,
+            174,
             213,
-            if self.step == 3 { "[A] 完成設定" } else { "[A] 下一步" },
+            if self.step == 3 { "[A] 開機桌面" } else { "[A] NEXT >" },
             t.accent_primary,
         );
     }
