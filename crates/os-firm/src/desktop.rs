@@ -61,7 +61,7 @@ pub const TILES: [(&str, &str); 6] = [
     ("BREWTENDO", "SLOT 3 ESHOP"),
     ("STOCK", "SLOT 1 OFFLINE"),
     ("NDS / GBA", "TWL+AGB COMPAT"),
-    ("OVERLAY", "L+DN+SELECT"),
+    ("STAR 3D", "PLAYABLE GAME"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,6 +70,8 @@ pub enum DesktopAction {
     Redraw,
     /// 僅重繪下螢幕覆蓋選單面板（游標移動時免重刷上螢幕雙眼 576KB 與下螢幕背景）
     RedrawOverlay,
+    /// 啟動內建裸眼 3D 原生射擊遊戲《星雙戰機 3D》
+    LaunchStarfighter3d,
     Chainload(BootSelection),
     BackToBootMenu,
 }
@@ -131,10 +133,7 @@ impl BareMetalDesktop {
             2 => DesktopAction::Chainload(BootSelection::BootForceBrewtendo),
             3 => DesktopAction::Chainload(BootSelection::BootOfflineStock),
             4 => DesktopAction::Chainload(BootSelection::BootSmartDual),
-            _ => {
-                self.overlay_open = true;
-                DesktopAction::Redraw
-            }
+            _ => DesktopAction::LaunchStarfighter3d,
         }
     }
 

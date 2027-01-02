@@ -22,6 +22,7 @@ core::arch::global_asm!(
 pub unsafe extern "C" fn kmain_3dsx() {
     use os_firm::audio::render_bgm_pcm16;
     use os_firm::desktop::{BareMetalDesktop, DesktopAction};
+    use os_firm::game::StarfighterGame;
     use os_firm::{PadKeys, ScreenKind};
 
     // 針對 Old 3DS 64MB 緊湊記憶體優化：單一上螢幕緩衝區複用，直接省下 288 KB (.bss 減少 35%)
@@ -32,8 +33,12 @@ pub unsafe extern "C" fn kmain_3dsx() {
     static mut AUDIO_BUF: [i16; 512] = [0i16; 512];
 
     let mut desk = BareMetalDesktop::new();
+    let mut game = StarfighterGame::new();
     desk.render_top_stereo(&mut TOP_FB, None);
     desk.render_bottom(&mut BOT);
+    let _ = game.tick(PadKeys(PadKeys::A), None);
+    game.render_top_stereo(&mut TOP_FB, None, desk.slider_3d);
+    game.render_bottom(&mut BOT);
     render_bgm_pcm16(22050, 0, &mut AUDIO_BUF, 80);
 
     let _ = desk.handle_keys(PadKeys(PadKeys::START));

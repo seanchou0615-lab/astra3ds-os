@@ -28,15 +28,18 @@
    - ARM9 無硬體除法之 32-bit 相位累加器 BGM 合成、I-Cache 待機退避與 SPI3 觸控切頁快取/節流。
    - FAT32 單磁區 FAT 表快取、連續叢集合併零拷貝直讀與 SDMMC `CMD18` 多區塊傳輸。
    - `R3DC` v2 字串池去重壓縮與 `O(log N)` 注音二分搜尋（免除萬字線性掃描）。
+9. **系統內建裸眼 3D 可玩遊戲《星雙戰機 3D》與 `APT:U` 實機卡帶啟動 (`os-firm::game` / `os-loader::AptClient`)**：
+   - 韌體（`.firm` / `.3dsx` / `.cia`）內建零堆積配置 `#![no_std]` 雙螢幕 60 FPS 立體視差射擊遊戲《星雙戰機 3D》，支援十字鍵、L/R、A 雷射、X 超新星必殺與下螢幕戰術觸控雷達直控。
+   - Userland 載入器新增標準 `apt:U` `PrepareToDoApplicationJump` (`0x0031`) + `DoApplicationJump` (`0x0032`)，可從 FBI 安裝之 `.cia` / `.3dsx` 桌面直接跳轉啟動 Slot-1 實體卡帶與 SD/NAND 已安裝 3DS 遊戲。
 
 ## 模組一覽
 
 | Crate | 說明 |
 | :--- | :--- |
-| `crates/os-firm` | `.firm` 512-byte 檔頭、ARM9 組語入口、OOBE 引導、開機選單、3D 桌面、SDMMC/FAT32 與 I2C/SPI3 驅動 |
+| `crates/os-firm` | `.firm` 512-byte 檔頭、ARM9 組語入口、OOBE 引導、開機選單、3D 桌面、內建《星雙戰機 3D》遊戲引擎、SDMMC/FAT32 與 I2C/SPI3 驅動 |
 | `crates/os-3dsx` | Homebrew Launcher (`.3dsx`) 與 FBI 可直接安裝之 `.cia` 實機封裝入口 |
 | `crates/os-ime` | 大千注音 + 拼音雙輸入引擎、`R3DC` v2 零拷貝 `O(log N)` 二分搜尋萬字詞庫、320×240 觸控鍵盤與 `UTF-16LE` 輸出 |
-| `crates/os-loader` | Horizon ARM11 `svc` 與 CP15 TLS IPC 協定、`srv:` / `am:u` / `ns:s` / `act:a` 客戶端與動態攔截器 |
+| `crates/os-loader` | Horizon ARM11 `svc` 與 CP15 TLS IPC 協定、`srv:` / `am:u` / `ns:s` / `apt:U` / `act:a` 實機卡帶跳轉啟動客戶端與動態攔截器 |
 | `crates/os-nds` | NDS/DSi 卡帶標頭 `CRC-16` 校驗與 SD 卡 `.nds` (`nds-bootstrap.ini`) 產生啟動器 |
 | `crates/os-net` | Pretendo + Brewtendo 雙私服帳號槽隔離路由器、帳號登入管理員與 `.rodata` 首字元跳躍網址修補器 |
 | `crates/os-pkg` | `cam:u` QR 掃碼 `1:1:3:1:1` 定位、`http:C` 串流下載器與開源 `UniStore` 解析器 |

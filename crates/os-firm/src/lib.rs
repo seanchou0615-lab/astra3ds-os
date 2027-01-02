@@ -185,12 +185,13 @@ pub mod chainload;
 pub mod desktop;
 pub mod fatfs;
 pub mod font;
+pub mod game;
 pub mod i2c_mcu;
 pub mod oobe;
 pub mod sdmmc;
 pub mod touch;
 
-/// ARM9 裸機硬體迴圈核心（支援首次開機引導 OOBE + D-Pad + SPI3 觸控筆 + 3D 桌面 + `L+↓+Select` 覆蓋選單）
+/// ARM9 裸機硬體迴圈核心（支援首次開機引導 OOBE + D-Pad + SPI3 觸控筆 + 3D 桌面 + 內建裸眼 3D 遊戲 + `L+↓+Select` 覆蓋選單）
 pub unsafe fn run_arm9_boot_menu_loop(
     top_left_fb_ptr: *mut u8,
     top_right_fb_ptr: *mut u8,
@@ -215,10 +216,12 @@ pub unsafe fn run_arm9_boot_menu_loop(
     #[cfg(target_arch = "arm")]
     desk.detect_hardware();
     let mut wiz = oobe::FirstBootWizard::new(desk.is_new3ds);
+    let mut star_game = game::StarfighterGame::new();
     let mut touch_hw = touch::Arm9CodecTouch;
     let mut touch_tracker = touch::TouchTracker::default();
     let mut in_oobe = first_boot;
     let mut in_desktop = false;
+    let mut in_game = false;
 
     if in_oobe {
         wiz.render_top_screen(top_left_fb);
@@ -234,8 +237,8 @@ pub unsafe fn run_arm9_boot_menu_loop(
         let raw_pad = core::ptr::read_volatile(mmio::HID_PAD_REG as *const u16);
         let keys = PadKeys::from_raw_reg(raw_pad);
 
-        // 觸控筆未按下時每 4 個週期才輪詢一次 SPI3 CODEC（按下期間每週期即時取樣），降低 75% SPI 待機耗電
-        let touch_ev = if touch_tracker.is_pen_down() || (idle_tick & 3) == 0 {
+        // 觸控筆未按下時每 4 個週期才輪詢一次 SPI3 CODEC（遊戲進行中或按下期間每週期即時取樣）
+        let touch_ev = if in_game || touch_tracker.is_pen_down() || (idle_tick & 3) == 0 {
             touch_tracker.update(touch::TouchSource::sample(&mut touch_hw))
         } else {
             touch::TouchEvent::None
@@ -243,6 +246,34 @@ pub unsafe fn run_arm9_boot_menu_loop(
         idle_tick = idle_tick.wrapping_add(1);
 
         let mut did_work = false;
+
+        if in_game {
+            let active_touch = match touch_ev {
+                touch::TouchEvent::Pressed(pt) | touch::TouchEvent::Held(pt) => Some(pt),
+                _ => None,
+            };
+            match star_game.tick(keys, active_touch) {
+                game::GameLoopOutcome::Continue => {}
+                game::GameLoopOutcome::Redraw => {
+                    star_game.render_top_stereo(
+                        top_left_fb,
+                        top_right_opt.as_deref_mut(),
+                        desk.slider_3d,
+                    );
+                    star_game.render_bottom(bot_fb);
+                }
+                game::GameLoopOutcome::ExitToDesktop => {
+                    in_game = false;
+                    desk.render_top_stereo(top_left_fb, top_right_opt.as_deref_mut());
+                    desk.render_bottom(bot_fb);
+                }
+            }
+            // ARM9 ~60 FPS 影格節拍控制
+            for _ in 0..24_000u32 {
+                core::hint::spin_loop();
+            }
+            continue;
+        }
 
         if in_oobe {
             let mut oev = wiz.handle_keys(keys);
@@ -280,7 +311,6 @@ pub unsafe fn run_arm9_boot_menu_loop(
                 boot_menu::MenuEvent::None => {}
                 boot_menu::MenuEvent::CursorMoved(_) => {
                     did_work = true;
-                    // 局部髒列重繪：僅更新舊游標列與新游標列
                     menu.render_cursor_delta(bot_fb, prev_cursor);
                 }
                 boot_menu::MenuEvent::EnterDesktop => {
@@ -314,6 +344,17 @@ pub unsafe fn run_arm9_boot_menu_loop(
                 desktop::DesktopAction::RedrawOverlay => {
                     did_work = true;
                     desk.render_overlay_panel(bot_fb);
+                }
+                desktop::DesktopAction::LaunchStarfighter3d => {
+                    did_work = true;
+                    in_game = true;
+                    star_game.reset();
+                    star_game.render_top_stereo(
+                        top_left_fb,
+                        top_right_opt.as_deref_mut(),
+                        desk.slider_3d,
+                    );
+                    star_game.render_bottom(bot_fb);
                 }
                 desktop::DesktopAction::BackToBootMenu => {
                     did_work = true;

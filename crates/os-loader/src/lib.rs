@@ -332,6 +332,64 @@ impl ActClient {
     }
 }
 
+/// `apt:U` 應用程式跳轉服務客戶端：供 FBI 安裝的 `.cia` 或 `.3dsx` 在一般 Userland 權限下直接啟動實體卡帶與數位版遊戲
+pub struct AptClient {
+    pub session: Handle,
+}
+
+impl AptClient {
+    /// 媒體類型常數：`0` = NAND, `1` = SD 卡數位版遊戲, `2` = Slot-1 實體遊戲卡帶
+    pub const MEDIA_NAND: u8 = 0;
+    pub const MEDIA_SDMC: u8 = 1;
+    pub const MEDIA_GAMECARD: u8 = 2;
+
+    /// 呼叫 `APT:PrepareToDoApplicationJump` (`0x0031`, 4 normal params) + `APT:DoApplicationJump` (`0x0032`)
+    /// 直接從 Astra3DS `.cia` 桌面無縫跳轉執行指定 `title_id`（若 `media_type == 2` 且 `title_id == 0` 則啟動當前插入卡帶）
+    pub fn jump_to_application<T: IpcTransport>(
+        &self,
+        ipc: &mut T,
+        title_id: u64,
+        media_type: u8,
+    ) -> Result<(), ResultCode> {
+        // Step 1: APT:PrepareToDoApplicationJump (0x00310100)
+        let mut prep = [0u32; 16];
+        prep[0] = ipc_make_header(0x0031, 4, 0);
+        prep[1] = 0; // flags = 0 (clean launch)
+        prep[2] = (title_id & 0xFFFF_FFFF) as u32;
+        prep[3] = (title_id >> 32) as u32;
+        prep[4] = media_type as u32;
+
+        let rc = ipc.send_sync_request(self.session, &mut prep);
+        if rc != 0 {
+            return Err(rc);
+        }
+        if prep[1] != 0 {
+            return Err(prep[1]);
+        }
+
+        // Step 2: APT:DoApplicationJump (0x00320084) with empty param/hmac static buffers
+        let param_blk = [0u8; 0x300];
+        let hmac_blk = [0u8; 0x20];
+        let mut jump = [0u32; 16];
+        jump[0] = ipc_make_header(0x0032, 2, 4);
+        jump[1] = param_blk.len() as u32;
+        jump[2] = hmac_blk.len() as u32;
+        jump[3] = ((param_blk.len() as u32) << 14) | 2; // Static buffer 0 descriptor
+        jump[4] = param_blk.as_ptr() as usize as u32;
+        jump[5] = ((hmac_blk.len() as u32) << 14) | (2 << 10) | 2; // Static buffer 2 descriptor
+        jump[6] = hmac_blk.as_ptr() as usize as u32;
+
+        let rc2 = ipc.send_sync_request(self.session, &mut jump);
+        if rc2 != 0 {
+            return Err(rc2);
+        }
+        if jump[1] != 0 {
+            return Err(jump[1]);
+        }
+        Ok(())
+    }
+}
+
 /// 自製中文鍵盤 Applet 的自訂系統 Title ID（當任何原版遊戲呼叫各區 `swkbd` 時，由 `os-loader` 重導向至此）
 pub const RUST3DS_CHINESE_SWKBD_TITLE_ID: u64 = 0x0004_0030_0FF0_C802;
 
@@ -486,6 +544,14 @@ mod tests {
             .unwrap();
         assert_eq!(pid, 777);
         assert_eq!(kernel.launched_tid, brewtendo_titles::ESHOP_JPN);
+
+        // 驗證 Userland .cia/.3dsx 透過 APT:U Application Jump 直接啟動 Slot-1 實體卡帶
+        let apt = AptClient {
+            session: srv.get_service_handle(&mut kernel, "apt:U").unwrap(),
+        };
+        apt.jump_to_application(&mut kernel, 0, AptClient::MEDIA_GAMECARD)
+            .unwrap();
+        assert_eq!((kernel.last_cmd0 >> 16) as u16, 0x0032);
     }
 
     #[test]
